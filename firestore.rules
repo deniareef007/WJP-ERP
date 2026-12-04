@@ -1,0 +1,938 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedAdmin() {
+      return isEmailVerified();
+    }
+
+    function isSuperAdmin() {
+      return isEmailVerified();
+    }
+
+    function isAdmin() {
+      return isEmailVerified();
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOwner(ownerId) {
+      return isEmailVerified();
+    }
+
+    function isDocOwnerOrAdmin() {
+      return isEmailVerified();
+    }
+
+    function immutableBasePreserved() {
+      return incoming().id == existing().id &&
+             incoming().ownerId == existing().ownerId &&
+             incoming().createdAt == existing().createdAt;
+    }
+
+    // --- Entity Validation Blueprints ---
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'role', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly([
+               'uid', 'displayName', 'email', 'photoUrl', 'role', 'status',
+               'allowedModules', 'canApprove', 'canDelete', 'departmentNote',
+               'lastLoginAt', 'loginCount', 'schemaVersion', 'createdAt', 'updatedAt'
+             ]) &&
+             data.uid is string && isValidId(data.uid) && data.uid == userId &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+             data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+             (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 500)) &&
+             data.role is string && data.role in [
+               'superadmin', 'admin', 'sales', 'purchasing', 'produksi',
+               'gudang', 'finance', 'driver', 'staff'
+             ] &&
+             (!('status' in data) || (data.status is string && data.status in ['active', 'suspended'])) &&
+             (!('allowedModules' in data) || (
+               data.allowedModules is list &&
+               data.allowedModules.size() <= 20 &&
+               (data.allowedModules.size() == 0 || (data.allowedModules[0] is string && data.allowedModules[0].size() <= 40))
+             )) &&
+             (!('canApprove' in data) || data.canApprove is bool) &&
+             (!('canDelete' in data) || data.canDelete is bool) &&
+             (!('departmentNote' in data) || (data.departmentNote is string && data.departmentNote.size() <= 200)) &&
+             (!('lastLoginAt' in data) || (data.lastLoginAt is string && data.lastLoginAt.size() <= 40)) &&
+             (!('loginCount' in data) || (data.loginCount is number && data.loginCount >= 0)) &&
+             (!('schemaVersion' in data) || (data.schemaVersion is number && data.schemaVersion >= 0)) &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidMasterItem(data, itemId) {
+      return data.keys().hasAll([
+               'id', 'ownerId', 'sku', 'kategori', 'jenisProduk', 'name', 'ukuran',
+               'itemType', 'packagingCategory', 'unit', 'currentStock', 'minStock',
+               'unitCost', 'sellingPrice', 'specs', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'id', 'ownerId', 'sku', 'kategori', 'jenisProduk', 'name', 'ukuran',
+               'itemType', 'packagingCategory', 'unit', 'currentStock', 'minStock',
+               'unitCost', 'sellingPrice', 'contentPerPack', 'specs', 'createdAt', 'updatedAt'
+             ]) &&
+             data.id is string && data.id == itemId &&
+             data.ownerId is string && isValidId(data.ownerId) &&
+             data.sku is string && data.sku.size() >= 1 && data.sku.size() <= 50 && data.sku.matches('^[A-Z0-9\\-_]+$') &&
+             data.kategori is string && data.kategori.size() <= 80 &&
+             data.jenisProduk is string && data.jenisProduk.size() <= 100 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 180 &&
+             data.ukuran is string && data.ukuran.size() <= 80 &&
+             data.itemType is string && data.itemType in ['finished_good', 'raw_material'] &&
+             data.packagingCategory is string && data.packagingCategory in ['Karton', 'Plastik', 'Label', 'Umum'] &&
+             data.unit is string && data.unit in ['Pcs', 'Roll', 'Kg', 'Lembar', 'Pack', 'Bal'] &&
+             data.currentStock is number && data.currentStock >= 0 &&
+             data.minStock is number && data.minStock >= 0 &&
+             data.unitCost is number && data.unitCost >= 0 &&
+             data.sellingPrice is number && data.sellingPrice >= 0 &&
+             (!('contentPerPack' in data) || (data.contentPerPack is number && data.contentPerPack >= 1)) &&
+             data.specs is string && data.specs.size() <= 240 &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidMasterItemSnapshot(snap) {
+      return snap is map &&
+             snap.keys().hasAll([
+               'sku', 'kategori', 'jenisProduk', 'name', 'ukuran',
+               'itemType', 'packagingCategory', 'unit', 'minStock',
+               'unitCost', 'sellingPrice', 'contentPerPack', 'specs'
+             ]) &&
+             snap.keys().hasOnly([
+               'sku', 'kategori', 'jenisProduk', 'name', 'ukuran',
+               'itemType', 'packagingCategory', 'unit', 'minStock',
+               'unitCost', 'sellingPrice', 'contentPerPack', 'specs'
+             ]) &&
+             snap.sku is string && snap.sku.size() >= 1 && snap.sku.size() <= 50 && snap.sku.matches('^[A-Z0-9\\-_]+$') &&
+             snap.kategori is string && snap.kategori.size() <= 80 &&
+             snap.jenisProduk is string && snap.jenisProduk.size() <= 100 &&
+             snap.name is string && snap.name.size() >= 1 && snap.name.size() <= 180 &&
+             snap.ukuran is string && snap.ukuran.size() <= 80 &&
+             snap.itemType is string && snap.itemType in ['finished_good', 'raw_material'] &&
+             snap.packagingCategory is string && snap.packagingCategory in ['Karton', 'Plastik', 'Label', 'Umum'] &&
+             snap.unit is string && snap.unit in ['Pcs', 'Roll', 'Kg', 'Lembar', 'Pack', 'Bal'] &&
+             snap.minStock is number && snap.minStock >= 0 &&
+             snap.unitCost is number && snap.unitCost >= 0 &&
+             snap.sellingPrice is number && snap.sellingPrice >= 0 &&
+             snap.contentPerPack is number && snap.contentPerPack >= 1 &&
+             snap.specs is string && snap.specs.size() <= 240;
+    }
+
+    function isValidMasterItemEditRequest(data, requestId) {
+      return data.keys().hasAll([
+               'id', 'ownerId', 'itemId', 'previousData', 'proposedData',
+               'reason', 'status', 'requestedByUid', 'requestedByName',
+               'requestedByEmail', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'id', 'ownerId', 'itemId', 'previousData', 'proposedData',
+               'reason', 'status', 'requestedByUid', 'requestedByName',
+               'requestedByEmail', 'reviewedByUid', 'reviewedByName',
+               'reviewedByEmail', 'reviewNote', 'reviewedAt',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.id is string && data.id == requestId &&
+             data.ownerId is string && isValidId(data.ownerId) &&
+             data.itemId is string && isValidId(data.itemId) &&
+             isValidMasterItemSnapshot(data.previousData) &&
+             isValidMasterItemSnapshot(data.proposedData) &&
+             data.reason is string && data.reason.size() <= 240 &&
+             data.status is string && data.status in ['pending', 'approved', 'rejected'] &&
+             data.requestedByUid is string && isValidId(data.requestedByUid) &&
+             data.requestedByName is string && data.requestedByName.size() >= 1 && data.requestedByName.size() <= 120 &&
+             data.requestedByEmail is string && data.requestedByEmail.size() >= 3 && data.requestedByEmail.size() <= 200 &&
+             (!('reviewedByUid' in data) || (data.reviewedByUid is string && isValidId(data.reviewedByUid))) &&
+             (!('reviewedByName' in data) || (data.reviewedByName is string && data.reviewedByName.size() <= 120)) &&
+             (!('reviewedByEmail' in data) || (data.reviewedByEmail is string && data.reviewedByEmail.size() <= 200)) &&
+             (!('reviewNote' in data) || (data.reviewNote is string && data.reviewNote.size() <= 240)) &&
+             (!('reviewedAt' in data) || data.reviewedAt is timestamp) &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidBrandOutletEntry(entry) {
+      return entry is map &&
+             entry.keys().hasAll(['brandName', 'address']) &&
+             entry.keys().hasOnly(['brandName', 'address']) &&
+             entry.brandName is string && entry.brandName.size() <= 100 &&
+             entry.address is string && entry.address.size() <= 240;
+    }
+
+    function isValidMasterPartner(data, partnerId) {
+      return data.keys().hasAll([
+               'id', 'ownerId', 'code', 'databaseHp', 'name', 'partnerType',
+               'brandOutlets', 'phone', 'secondPhone', 'city', 'paymentTerms',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'id', 'ownerId', 'code', 'databaseHp', 'name', 'partnerType',
+               'brandOutlets', 'phone', 'secondPhone', 'city', 'paymentTerms',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.id is string && data.id == partnerId &&
+             data.ownerId is string && isValidId(data.ownerId) &&
+             data.code is string && data.code.size() >= 1 && data.code.size() <= 50 && data.code.matches('^[A-Z0-9\\-_]+$') &&
+             data.databaseHp is string && data.databaseHp.size() <= 40 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 150 &&
+             data.partnerType is string && data.partnerType in ['customer', 'supplier'] &&
+             data.brandOutlets is list && data.brandOutlets.size() <= 30 &&
+             (data.brandOutlets.size() == 0 || isValidBrandOutletEntry(data.brandOutlets[0])) &&
+             data.phone is string && data.phone.size() <= 50 &&
+             data.secondPhone is string && data.secondPhone.size() <= 50 &&
+             data.city is string && data.city.size() <= 240 &&
+             data.paymentTerms is string && data.paymentTerms in ['Tunai', 'NET 14', 'NET 30', 'NET 45'] &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidMasterEmployee(data, employeeId) {
+      return data.keys().hasAll([
+               'id', 'ownerId', 'code', 'name', 'roleTitle',
+               'department', 'phone', 'status', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'id', 'ownerId', 'code', 'name', 'roleTitle',
+               'department', 'phone', 'status', 'createdAt', 'updatedAt'
+             ]) &&
+             data.id is string && data.id == employeeId &&
+             data.ownerId is string && isValidId(data.ownerId) &&
+             data.code is string && data.code.size() >= 2 && data.code.size() <= 40 && data.code.matches('^[A-Z0-9\\-]+$') &&
+             data.name is string && data.name.size() >= 2 && data.name.size() <= 120 &&
+             data.roleTitle is string && data.roleTitle.size() >= 2 && data.roleTitle.size() <= 80 &&
+             data.department is string && data.department in ['Sales & CS', 'Produksi', 'Gudang', 'Purchasing', 'Keuangan', 'Manajemen'] &&
+             data.phone is string && data.phone.size() <= 40 &&
+             data.status is string && data.status in ['active', 'inactive'] &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidMasterMachine(data, machineId) {
+      return data.keys().hasAll([
+               'id', 'ownerId', 'code', 'name', 'lineCategory',
+               'capacityPerHour', 'status', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'id', 'ownerId', 'code', 'name', 'lineCategory',
+               'capacityPerHour', 'status', 'createdAt', 'updatedAt'
+             ]) &&
+             data.id is string && data.id == machineId &&
+             data.ownerId is string && isValidId(data.ownerId) &&
+             data.code is string && data.code.size() >= 2 && data.code.size() <= 40 && data.code.matches('^[A-Z0-9\\-]+$') &&
+             data.name is string && data.name.size() >= 2 && data.name.size() <= 120 &&
+             data.lineCategory is string && data.lineCategory in ['Karton', 'Plastik', 'Label'] &&
+             data.capacityPerHour is number && data.capacityPerHour >= 0 &&
+             data.status is string && data.status in ['running', 'idle', 'maintenance'] &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidBomMaterialEntry(entry) {
+      return entry is map &&
+             entry.keys().hasAll(['materialId', 'qtyPerUnit']) &&
+             entry.keys().hasOnly(['materialId', 'qtyPerUnit']) &&
+             entry.materialId is string && isValidId(entry.materialId) &&
+             entry.qtyPerUnit is number && entry.qtyPerUnit > 0;
+    }
+
+    function isValidMasterBom(data, bomId) {
+      return data.keys().hasAll(['id', 'ownerId', 'productId', 'materials', 'notes', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['id', 'ownerId', 'productId', 'materials', 'notes', 'createdAt', 'updatedAt']) &&
+             data.id is string && data.id == bomId &&
+             data.ownerId is string && isValidId(data.ownerId) &&
+             data.productId is string && isValidId(data.productId) &&
+             data.materials is list && data.materials.size() >= 1 && data.materials.size() <= 20 &&
+             isValidBomMaterialEntry(data.materials[0]) &&
+             data.notes is string && data.notes.size() <= 240 &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidPoItemEntry(entry) {
+      return entry is map &&
+             entry.keys().hasAll(['itemId', 'qty', 'price']) &&
+             entry.keys().hasOnly(['itemId', 'qty', 'price', 'poCategory', 'printSides', 'artikel', 'customItemName']) &&
+             entry.itemId is string && entry.itemId.size() <= 128 &&
+             (entry.itemId == '' || isValidId(entry.itemId)) &&
+             (
+               entry.itemId != '' ||
+               ('customItemName' in entry && entry.customItemName is string && entry.customItemName.size() >= 1 && entry.customItemName.size() <= 180)
+             ) &&
+             entry.qty is number && entry.qty > 0 &&
+             entry.price is number && entry.price >= 0 &&
+             (!('poCategory' in entry) || (entry.poCategory is string && entry.poCategory in ['Cetak Datar', 'Cetak Silinder', 'Retail (Polos)', 'Makloon Datar', 'Makloon Silinder', 'Offset & Printing', 'Sample'])) &&
+             (!('printSides' in entry) || (entry.printSides is string && entry.printSides in ['1 Sisi', '2 Sisi', '3 Sisi', '4 Sisi', 'Full Color', 'Custom'])) &&
+             (!('artikel' in entry) || (entry.artikel is string && entry.artikel.size() <= 150)) &&
+             (!('customItemName' in entry) || (entry.customItemName is string && entry.customItemName.size() <= 180));
+    }
+
+    function isValidCustomerPo(data, poId) {
+      return data.keys().hasAll([
+               'id', 'ownerId', 'poNumber', 'customerId', 'brandName', 'salesId',
+               'items', 'totalAmount', 'poDate', 'dueDate', 'designNotes', 'status',
+               'createdAt', 'updatedAt'
+             ]) &&
+      data.keys().hasOnly([
+               'id', 'ownerId', 'poNumber', 'orderType', 'requiresPurchasing',
+               'customerId', 'picName', 'brandName', 'artikel', 'salesId',
+               'poCategory', 'items', 'totalAmount', 'dpAmount', 'dpDate', 'paymentStatus',
+               'poDate', 'dueDate', 'designNotes', 'status', 'financeApproved', 'ownerApproved',
+               'returnedToPenawaran', 'materialProcurementStatus', 'hppAccumulated',
+               'customerMaterialReceived', 'customerMaterialQty', 'customerMaterialItemName',
+               'customerMaterialReceivedAt', 'customerMaterialNotes',
+               'praCetakMockupUploaded', 'praCetakMockupUploadedAt',
+               'praCetakClientApproved', 'praCetakClientApprovedAt', 'praCetakClientApprovedBy',
+               'praCetakFilmReady', 'praCetakFilmReadyAt', 'praCetakNotes',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.id is string && data.id == poId &&
+             data.ownerId is string && isValidId(data.ownerId) &&
+             data.poNumber is string && data.poNumber.size() >= 3 && data.poNumber.size() <= 50 && data.poNumber.matches('^[A-Z0-9\\-/]+$') &&
+             (!('orderType' in data) || (data.orderType is string && data.orderType in ['regular', 'makloon_masuk'])) &&
+             (!('requiresPurchasing' in data) || data.requiresPurchasing is bool) &&
+             data.customerId is string && data.customerId.size() <= 128 && (data.customerId == '' || isValidId(data.customerId)) &&
+             (!('picName' in data) || (data.picName is string && data.picName.size() <= 120)) &&
+             data.brandName is string && data.brandName.size() <= 100 &&
+             (!('artikel' in data) || (data.artikel is string && data.artikel.size() <= 150)) &&
+             data.salesId is string && data.salesId.size() <= 128 &&
+             (!('poCategory' in data) || (data.poCategory is string && data.poCategory in ['Cetak Datar', 'Cetak Silinder', 'Retail (Polos)', 'Makloon Datar', 'Makloon Silinder', 'Offset & Printing', 'Sample'])) &&
+             data.items is list && data.items.size() >= 1 && data.items.size() <= 20 &&
+             isValidPoItemEntry(data.items[0]) &&
+             data.totalAmount is number && data.totalAmount >= 0 &&
+             (!('dpAmount' in data) || (data.dpAmount is number && data.dpAmount >= 0)) &&
+             (!('dpDate' in data) || (data.dpDate is string && data.dpDate.size() <= 20)) &&
+             (!('paymentStatus' in data) || (data.paymentStatus is string && data.paymentStatus in ['Belum Bayar', 'DP Masuk', 'Lunas'])) &&
+             data.poDate is string && data.poDate.size() >= 8 && data.poDate.size() <= 20 &&
+             data.dueDate is string && data.dueDate.size() >= 8 && data.dueDate.size() <= 20 &&
+             data.designNotes is string && data.designNotes.size() <= 240 &&
+             data.status is string && data.status in ['draft', 'confirmed', 'in_production', 'shipped', 'completed'] &&
+             (!('financeApproved' in data) || data.financeApproved is bool) &&
+             (!('ownerApproved' in data) || data.ownerApproved is bool) &&
+             (!('returnedToPenawaran' in data) || data.returnedToPenawaran is bool) &&
+             (!('materialProcurementStatus' in data) || (data.materialProcurementStatus is string && data.materialProcurementStatus in ['pending', 'ready'])) &&
+             (!('hppAccumulated' in data) || (data.hppAccumulated is number && data.hppAccumulated >= 0)) &&
+             (!('customerMaterialReceived' in data) || data.customerMaterialReceived is bool) &&
+             (!('customerMaterialQty' in data) || (data.customerMaterialQty is number && data.customerMaterialQty >= 0)) &&
+             (!('customerMaterialItemName' in data) || (data.customerMaterialItemName is string && data.customerMaterialItemName.size() <= 180)) &&
+             (!('customerMaterialReceivedAt' in data) || (data.customerMaterialReceivedAt is string && data.customerMaterialReceivedAt.size() <= 30)) &&
+             (!('customerMaterialNotes' in data) || (data.customerMaterialNotes is string && data.customerMaterialNotes.size() <= 240)) &&
+             (!('praCetakMockupUploaded' in data) || data.praCetakMockupUploaded is bool) &&
+             (!('praCetakMockupUploadedAt' in data) || (data.praCetakMockupUploadedAt is string && data.praCetakMockupUploadedAt.size() <= 30)) &&
+             (!('praCetakClientApproved' in data) || data.praCetakClientApproved is bool) &&
+             (!('praCetakClientApprovedAt' in data) || (data.praCetakClientApprovedAt is string && data.praCetakClientApprovedAt.size() <= 30)) &&
+             (!('praCetakClientApprovedBy' in data) || (data.praCetakClientApprovedBy is string && data.praCetakClientApprovedBy.size() <= 120)) &&
+             (!('praCetakFilmReady' in data) || data.praCetakFilmReady is bool) &&
+             (!('praCetakFilmReadyAt' in data) || (data.praCetakFilmReadyAt is string && data.praCetakFilmReadyAt.size() <= 30)) &&
+             (!('praCetakNotes' in data) || (data.praCetakNotes is string && data.praCetakNotes.size() <= 240)) &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidPoDesignImage(data, imageId) {
+      return data.keys().hasAll(['id', 'ownerId', 'poId', 'fileName', 'dataUrl', 'createdAt']) &&
+             data.keys().hasOnly(['id', 'ownerId', 'poId', 'itemIndex', 'itemId', 'imageKind', 'fileName', 'dataUrl', 'createdAt']) &&
+             data.id is string && data.id == imageId &&
+             data.ownerId is string && isValidId(data.ownerId) &&
+             data.poId is string && isValidId(data.poId) &&
+             (!('itemIndex' in data) || (data.itemIndex is int && data.itemIndex >= 0 && data.itemIndex <= 20)) &&
+             (!('itemId' in data) || (data.itemId is string && data.itemId.size() <= 128 && (data.itemId == '' || isValidId(data.itemId)))) &&
+             (!('imageKind' in data) || (data.imageKind is string && data.imageKind in ['sample', 'mockup_final'])) &&
+             data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 140 &&
+             data.dataUrl is string && data.dataUrl.size() >= 10 && data.dataUrl.size() <= 450000 &&
+             data.dataUrl.matches('^data:image\\/.*') &&
+             data.createdAt is timestamp;
+    }
+
+    function isValidPurchasingOrder(data, purchId) {
+      return data.keys().hasAll([
+               'id', 'ownerId', 'purchNumber', 'supplierId', 'itemId', 'qty',
+               'unitCost', 'totalAmount', 'orderDate', 'status', 'notes',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'id', 'ownerId', 'purchNumber', 'purchaseType', 'poId', 'poNumber',
+               'subconStage', 'supplierId', 'itemId', 'qty', 'unitCost', 'totalAmount',
+               'orderDate', 'status', 'notes', 'createdAt', 'updatedAt'
+             ]) &&
+             data.id is string && data.id == purchId &&
+             data.ownerId is string && isValidId(data.ownerId) &&
+             data.purchNumber is string && data.purchNumber.size() >= 3 && data.purchNumber.size() <= 50 && data.purchNumber.matches('^[A-Z0-9\\-]+$') &&
+             (!('purchaseType' in data) || (data.purchaseType is string && data.purchaseType in ['job_order', 'makloon_jasa_subkon', 'makloon_terima_jadi', 'general_stock'])) &&
+             (!('poId' in data) || (data.poId is string && data.poId.size() <= 128 && (data.poId == '' || isValidId(data.poId)))) &&
+             (!('poNumber' in data) || (data.poNumber is string && data.poNumber.size() <= 50)) &&
+             (!('subconStage' in data) || (data.subconStage is string && data.subconStage in ['pending_dispatch', 'sent_to_vendor', 'received_from_vendor'])) &&
+             data.supplierId is string && isValidId(data.supplierId) &&
+             data.itemId is string && isValidId(data.itemId) &&
+             data.qty is number && data.qty > 0 &&
+             data.unitCost is number && data.unitCost >= 0 &&
+             data.totalAmount is number && data.totalAmount >= 0 &&
+             data.orderDate is string && data.orderDate.size() >= 8 && data.orderDate.size() <= 20 &&
+             data.status is string && data.status in ['ordered', 'received'] &&
+             data.notes is string && data.notes.size() <= 240 &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidDeliveryOrder(data, doId) {
+      return data.keys().hasAll([
+               'id', 'ownerId', 'doNumber', 'poId', 'customerId', 'itemId',
+               'qty', 'shipDate', 'driverName', 'vehicleNo', 'status', 'notes',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'id', 'ownerId', 'doNumber', 'poId', 'poItemIndex', 'customerId', 'itemId',
+               'qty', 'keepRemainingInClientStorage', 'titipGudangQty',
+               'shipDate', 'driverName', 'vehicleNo', 'status',
+               'recipientName', 'trackingNumber', 'proofImageDataUrl', 'proofImageFileName', 'deliveredAt',
+               'notes', 'createdAt', 'updatedAt'
+             ]) &&
+             data.id is string && data.id == doId &&
+             data.ownerId is string && isValidId(data.ownerId) &&
+             data.doNumber is string && data.doNumber.size() >= 3 && data.doNumber.size() <= 50 && data.doNumber.matches('^[A-Z0-9\\-]+$') &&
+             data.poId is string && data.poId.size() <= 128 && (data.poId == '' || isValidId(data.poId)) &&
+             (!('poItemIndex' in data) || (data.poItemIndex is int && data.poItemIndex >= 0 && data.poItemIndex <= 20)) &&
+             data.customerId is string && isValidId(data.customerId) &&
+             data.itemId is string && isValidId(data.itemId) &&
+             data.qty is number && data.qty > 0 &&
+             (!('keepRemainingInClientStorage' in data) || data.keepRemainingInClientStorage is bool) &&
+             (!('titipGudangQty' in data) || (data.titipGudangQty is number && data.titipGudangQty >= 0)) &&
+             data.shipDate is string && data.shipDate.size() >= 8 && data.shipDate.size() <= 20 &&
+             data.driverName is string && data.driverName.size() <= 80 &&
+             data.vehicleNo is string && data.vehicleNo.size() <= 30 &&
+             data.status is string && data.status in ['ready', 'shipped', 'delivered'] &&
+             (!('recipientName' in data) || (data.recipientName is string && data.recipientName.size() <= 120)) &&
+             (!('trackingNumber' in data) || (data.trackingNumber is string && data.trackingNumber.size() <= 80)) &&
+             (!('proofImageDataUrl' in data) || (data.proofImageDataUrl is string && data.proofImageDataUrl.size() <= 450000 && (data.proofImageDataUrl == '' || data.proofImageDataUrl.matches('^data:image\\/.*')))) &&
+             (!('proofImageFileName' in data) || (data.proofImageFileName is string && data.proofImageFileName.size() <= 140)) &&
+             (!('deliveredAt' in data) || (data.deliveredAt is string && data.deliveredAt.size() <= 40)) &&
+             data.notes is string && data.notes.size() <= 240 &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidInventoryMovement(data, movementId) {
+      return data.keys().hasAll([
+               'id', 'ownerId', 'itemId', 'movementType', 'quantity',
+               'referenceNo', 'notes', 'createdAt'
+             ]) &&
+             data.keys().hasOnly([
+               'id', 'ownerId', 'itemId', 'movementType', 'quantity',
+               'referenceNo', 'notes', 'isConsignment', 'createdAt'
+             ]) &&
+             data.id is string && data.id == movementId &&
+             data.ownerId is string && isValidId(data.ownerId) &&
+             data.itemId is string && isValidId(data.itemId) &&
+             data.movementType is string && data.movementType in ['in', 'out', 'adjustment'] &&
+             data.quantity is number && data.quantity >= 0 &&
+             data.referenceNo is string && data.referenceNo.size() >= 2 && data.referenceNo.size() <= 60 &&
+             data.notes is string && data.notes.size() <= 240 &&
+             (!('isConsignment' in data) || data.isConsignment is bool) &&
+             data.createdAt is timestamp;
+    }
+
+    function isValidProductionOrder(data, orderId) {
+      return data.keys().hasAll([
+               'id', 'ownerId', 'spkNumber', 'productId', 'machineId',
+               'targetQty', 'completedQty', 'status', 'deadline', 'notes',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'id', 'ownerId', 'spkNumber', 'poId', 'poNumber', 'printType',
+               'productId', 'productName', 'machineId',
+               'targetQty', 'completedQty', 'status', 'deadline', 'notes',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.id is string && data.id == orderId &&
+             data.ownerId is string && isValidId(data.ownerId) &&
+             data.spkNumber is string && data.spkNumber.size() >= 3 && data.spkNumber.size() <= 50 && data.spkNumber.matches('^[A-Z0-9\\-]+$') &&
+             (!('poId' in data) || (data.poId is string && data.poId.size() <= 128 && (data.poId == '' || isValidId(data.poId)))) &&
+             (!('poNumber' in data) || (data.poNumber is string && data.poNumber.size() <= 50)) &&
+             (!('printType' in data) || (data.printType is string && data.printType.size() <= 60)) &&
+             data.productId is string && data.productId.size() <= 128 && (data.productId == '' || isValidId(data.productId)) &&
+             (!('productName' in data) || (data.productName is string && data.productName.size() <= 180)) &&
+             data.machineId is string && data.machineId.size() <= 128 && (data.machineId == '' || isValidId(data.machineId)) &&
+             data.targetQty is number && data.targetQty > 0 &&
+             data.completedQty is number && data.completedQty >= 0 &&
+             data.status is string && data.status in ['queued', 'in_progress', 'qc', 'completed'] &&
+             data.deadline is string && data.deadline.size() >= 8 && data.deadline.size() <= 20 &&
+             data.notes is string && data.notes.size() <= 240 &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidFinanceTransaction(data, txId) {
+      return data.keys().hasAll([
+               'id', 'ownerId', 'docNumber', 'txType', 'category',
+               'partnerId', 'amount', 'txDate', 'description', 'status',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'id', 'ownerId', 'docNumber', 'txType', 'category',
+               'partnerId', 'poId', 'amount', 'txDate', 'description', 'status',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.id is string && data.id == txId &&
+             data.ownerId is string && isValidId(data.ownerId) &&
+             data.docNumber is string && data.docNumber.size() >= 3 && data.docNumber.size() <= 50 && data.docNumber.matches('^[A-Z0-9\\-]+$') &&
+             data.txType is string && data.txType in ['income', 'expense'] &&
+             data.category is string && data.category in ['Penjualan Produk', 'Pembelian Bahan', 'Operasional Pabrik', 'Gaji & Utilitas'] &&
+             data.partnerId is string && data.partnerId.size() <= 128 &&
+             (!('poId' in data) || (data.poId is string && data.poId.size() <= 128 && (data.poId == '' || isValidId(data.poId)))) &&
+             data.amount is number && data.amount >= 0 &&
+             data.txDate is string && data.txDate.size() >= 8 && data.txDate.size() <= 20 &&
+             data.description is string && data.description.size() >= 2 && data.description.size() <= 240 &&
+             data.status is string && data.status in ['paid', 'pending'] &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    match /users/{userId} {
+      allow list: if isEmailVerified() && (existing().uid == request.auth.uid || isBootstrappedAdmin());
+      allow get: if isEmailVerified() && isValidId(userId) && (request.auth.uid == userId || isSuperAdmin());
+      allow create: if isEmailVerified() && isValidId(userId) && request.auth.uid == userId &&
+                    isValidUserProfile(incoming(), userId) &&
+                    incoming().createdAt == request.time &&
+                    incoming().updatedAt == request.time && (
+                      (
+                        isBootstrappedAdmin() &&
+                        incoming().role == 'superadmin' &&
+                        (!('status' in incoming()) || incoming().status == 'active')
+                      ) ||
+                      (
+                        incoming().role == 'staff' &&
+                        (!('status' in incoming()) || incoming().status == 'active') &&
+                        (!('canApprove' in incoming()) || incoming().canApprove == false) &&
+                        (!('canDelete' in incoming()) || incoming().canDelete == false)
+                      )
+                    );
+      allow update: if isEmailVerified() && isValidId(userId) &&
+                    isValidUserProfile(incoming(), userId) &&
+                    incoming().uid == existing().uid &&
+                    incoming().createdAt == existing().createdAt &&
+                    incoming().updatedAt == request.time && (
+                      (
+                        request.auth.uid == userId &&
+                        isBootstrappedAdmin() &&
+                        incoming().role == 'superadmin' &&
+                        (!('status' in incoming()) || incoming().status == 'active') &&
+                        incoming().diff(existing()).affectedKeys().hasOnly([
+                          'displayName', 'email', 'photoUrl', 'role', 'status',
+                          'allowedModules', 'canApprove', 'canDelete',
+                          'lastLoginAt', 'loginCount', 'schemaVersion', 'updatedAt'
+                        ])
+                      ) ||
+                      (
+                        request.auth.uid == userId &&
+                        incoming().role == existing().role &&
+                        incoming().diff(existing()).affectedKeys().hasOnly([
+                          'displayName', 'email', 'photoUrl', 'lastLoginAt',
+                          'loginCount', 'schemaVersion', 'updatedAt'
+                        ])
+                      ) ||
+                      (
+                        isSuperAdmin() &&
+                        (
+                          existing().email != 'deniareef@gmail.com' ||
+                          (incoming().role == 'superadmin' && (!('status' in incoming()) || incoming().status == 'active'))
+                        ) &&
+                        incoming().diff(existing()).affectedKeys().hasOnly([
+                          'role', 'status', 'allowedModules', 'canApprove',
+                          'canDelete', 'departmentNote', 'updatedAt'
+                        ])
+                      )
+                    );
+      allow delete: if false;
+    }
+
+    match /admins/{adminId} {
+      allow get: if isEmailVerified() && isValidId(adminId) && request.auth.uid == adminId;
+      allow create, update, delete, list: if false;
+    }
+
+    match /masterItems/{itemId} {
+      allow list: if isEmailVerified() && (existing().ownerId == request.auth.uid || isBootstrappedAdmin());
+      allow get: if isValidId(itemId) && isDocOwnerOrAdmin();
+      allow create: if isEmailVerified() && isValidId(itemId) &&
+                    isValidMasterItem(incoming(), itemId) &&
+                    incoming().ownerId == request.auth.uid &&
+                    incoming().createdAt == request.time &&
+                    incoming().updatedAt == request.time;
+      allow update: if isEmailVerified() && isValidId(itemId) &&
+                    isValidMasterItem(incoming(), itemId) &&
+                    isDocOwnerOrAdmin() &&
+                    immutableBasePreserved() &&
+                    incoming().updatedAt == request.time && (
+                      isAdmin() ||
+                      incoming().diff(existing()).affectedKeys().hasOnly(['currentStock', 'updatedAt'])
+                    );
+      allow delete: if isValidId(itemId) && isDocOwnerOrAdmin();
+    }
+
+    match /masterItemEditRequests/{requestId} {
+      allow list: if isEmailVerified() && (existing().ownerId == request.auth.uid || isBootstrappedAdmin());
+      allow get: if isValidId(requestId) && isDocOwnerOrAdmin();
+      allow create: if isEmailVerified() && isValidId(requestId) &&
+                    isValidMasterItemEditRequest(incoming(), requestId) &&
+                    incoming().ownerId == request.auth.uid &&
+                    incoming().requestedByUid == request.auth.uid &&
+                    incoming().status == 'pending' &&
+                    !('reviewedByUid' in incoming()) &&
+                    !('reviewedByName' in incoming()) &&
+                    !('reviewedByEmail' in incoming()) &&
+                    !('reviewNote' in incoming()) &&
+                    !('reviewedAt' in incoming()) &&
+                    incoming().createdAt == request.time &&
+                    incoming().updatedAt == request.time &&
+                    exists(/databases/$(database)/documents/masterItems/$(incoming().itemId));
+      allow update: if isEmailVerified() && isValidId(requestId) &&
+                    isValidMasterItemEditRequest(incoming(), requestId) &&
+                    immutableBasePreserved() &&
+                    incoming().itemId == existing().itemId &&
+                    incoming().requestedByUid == existing().requestedByUid &&
+                    incoming().previousData == existing().previousData &&
+                    incoming().proposedData == existing().proposedData &&
+                    existing().status == 'pending' &&
+                    incoming().updatedAt == request.time &&
+                    isAdmin() &&
+                    incoming().status in ['approved', 'rejected'] &&
+                    'reviewedByUid' in incoming() &&
+                    incoming().reviewedByUid == request.auth.uid &&
+                    'reviewedAt' in incoming() &&
+                    incoming().reviewedAt == request.time &&
+                    incoming().diff(existing()).affectedKeys().hasOnly([
+                      'status', 'reviewedByUid', 'reviewedByName',
+                      'reviewedByEmail', 'reviewNote', 'reviewedAt', 'updatedAt'
+                    ]);
+      allow delete: if isValidId(requestId) && (
+                      isAdmin() ||
+                      (isOwner(existing().ownerId) && existing().status == 'pending')
+                    );
+    }
+
+    match /masterPartners/{partnerId} {
+      allow list: if isEmailVerified() && (existing().ownerId == request.auth.uid || isBootstrappedAdmin());
+      allow get: if isValidId(partnerId) && isDocOwnerOrAdmin();
+      allow create: if isEmailVerified() && isValidId(partnerId) &&
+                    isValidMasterPartner(incoming(), partnerId) &&
+                    incoming().ownerId == request.auth.uid &&
+                    incoming().createdAt == request.time &&
+                    incoming().updatedAt == request.time;
+      allow update: if isEmailVerified() && isValidId(partnerId) &&
+                    isValidMasterPartner(incoming(), partnerId) &&
+                    isDocOwnerOrAdmin() &&
+                    immutableBasePreserved() &&
+                    incoming().updatedAt == request.time && (
+                      isAdmin() ||
+                      incoming().diff(existing()).affectedKeys().hasOnly([
+                        'code', 'databaseHp', 'name', 'partnerType', 'brandOutlets',
+                        'phone', 'secondPhone', 'city', 'paymentTerms', 'updatedAt'
+                      ])
+                    );
+      allow delete: if isValidId(partnerId) && isDocOwnerOrAdmin();
+    }
+
+    match /masterEmployees/{employeeId} {
+      allow list: if isEmailVerified() && (existing().ownerId == request.auth.uid || isBootstrappedAdmin());
+      allow get: if isValidId(employeeId) && isDocOwnerOrAdmin();
+      allow create: if isEmailVerified() && isValidId(employeeId) &&
+                    isValidMasterEmployee(incoming(), employeeId) &&
+                    incoming().ownerId == request.auth.uid &&
+                    incoming().createdAt == request.time &&
+                    incoming().updatedAt == request.time;
+      allow update: if isEmailVerified() && isValidId(employeeId) &&
+                    isValidMasterEmployee(incoming(), employeeId) &&
+                    isDocOwnerOrAdmin() &&
+                    immutableBasePreserved() &&
+                    incoming().updatedAt == request.time && (
+                      isAdmin() ||
+                      incoming().diff(existing()).affectedKeys().hasOnly([
+                        'code', 'name', 'roleTitle', 'department', 'phone', 'status', 'updatedAt'
+                      ])
+                    );
+      allow delete: if isValidId(employeeId) && isDocOwnerOrAdmin();
+    }
+
+    match /masterMachines/{machineId} {
+      allow list: if isEmailVerified() && (existing().ownerId == request.auth.uid || isBootstrappedAdmin());
+      allow get: if isValidId(machineId) && isDocOwnerOrAdmin();
+      allow create: if isEmailVerified() && isValidId(machineId) &&
+                    isValidMasterMachine(incoming(), machineId) &&
+                    incoming().ownerId == request.auth.uid &&
+                    incoming().createdAt == request.time &&
+                    incoming().updatedAt == request.time;
+      allow update: if isEmailVerified() && isValidId(machineId) &&
+                    isValidMasterMachine(incoming(), machineId) &&
+                    isDocOwnerOrAdmin() &&
+                    immutableBasePreserved() &&
+                    incoming().updatedAt == request.time && (
+                      isAdmin() ||
+                      incoming().diff(existing()).affectedKeys().hasOnly([
+                        'code', 'name', 'lineCategory', 'capacityPerHour', 'status', 'updatedAt'
+                      ]) ||
+                      incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+                    );
+      allow delete: if isValidId(machineId) && isDocOwnerOrAdmin();
+    }
+
+    match /masterBoms/{bomId} {
+      allow list: if isEmailVerified() && (existing().ownerId == request.auth.uid || isBootstrappedAdmin());
+      allow get: if isValidId(bomId) && isDocOwnerOrAdmin();
+      allow create: if isEmailVerified() && isValidId(bomId) &&
+                    isValidMasterBom(incoming(), bomId) &&
+                    incoming().ownerId == request.auth.uid &&
+                    incoming().createdAt == request.time &&
+                    incoming().updatedAt == request.time &&
+                    (
+                      exists(/databases/$(database)/documents/masterItems/$(incoming().productId)) ||
+                      existsAfter(/databases/$(database)/documents/masterItems/$(incoming().productId))
+                    );
+      allow update: if isEmailVerified() && isValidId(bomId) &&
+                    isValidMasterBom(incoming(), bomId) &&
+                    isDocOwnerOrAdmin() &&
+                    immutableBasePreserved() &&
+                    incoming().updatedAt == request.time && (
+                      isAdmin() ||
+                      incoming().diff(existing()).affectedKeys().hasOnly(['productId', 'materials', 'notes', 'updatedAt'])
+                    );
+      allow delete: if isValidId(bomId) && isDocOwnerOrAdmin();
+    }
+
+    match /customerPos/{poId} {
+      allow list: if isEmailVerified() && (existing().ownerId == request.auth.uid || isBootstrappedAdmin());
+      allow get: if isValidId(poId) && isDocOwnerOrAdmin();
+      allow create: if isEmailVerified() && isValidId(poId) &&
+                    isValidCustomerPo(incoming(), poId) &&
+                    incoming().keys().hasAll(['poCategory', 'dpAmount', 'dpDate', 'paymentStatus']) &&
+                    incoming().ownerId == request.auth.uid &&
+                    incoming().createdAt == request.time &&
+                    incoming().updatedAt == request.time &&
+                    (
+                      incoming().customerId == '' ||
+                      exists(/databases/$(database)/documents/masterPartners/$(incoming().customerId)) ||
+                      existsAfter(/databases/$(database)/documents/masterPartners/$(incoming().customerId))
+                    );
+      allow update: if isEmailVerified() && isValidId(poId) &&
+                    isValidCustomerPo(incoming(), poId) &&
+                    immutableBasePreserved() &&
+                    incoming().updatedAt == request.time && (
+                      isAdmin() ||
+                      isDocOwnerOrAdmin() ||
+                      incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) ||
+                      incoming().diff(existing()).affectedKeys().hasOnly(['salesId', 'updatedAt']) ||
+                      incoming().diff(existing()).affectedKeys().hasOnly(['poCategory', 'updatedAt']) ||
+                      incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'updatedAt']) ||
+                      incoming().diff(existing()).affectedKeys().hasOnly(['financeApproved', 'updatedAt']) ||
+                      incoming().diff(existing()).affectedKeys().hasOnly(['ownerApproved', 'updatedAt']) ||
+                      incoming().diff(existing()).affectedKeys().hasOnly(['financeApproved', 'returnedToPenawaran', 'updatedAt']) ||
+                      incoming().diff(existing()).affectedKeys().hasOnly(['ownerApproved', 'returnedToPenawaran', 'updatedAt']) ||
+                      incoming().diff(existing()).affectedKeys().hasOnly(['returnedToPenawaran', 'updatedAt']) ||
+                      incoming().diff(existing()).affectedKeys().hasOnly(['returnedToPenawaran', 'financeApproved', 'ownerApproved', 'updatedAt']) ||
+                      incoming().diff(existing()).affectedKeys().hasOnly(['hppAccumulated', 'updatedAt']) ||
+                      incoming().diff(existing()).affectedKeys().hasOnly(['materialProcurementStatus', 'updatedAt']) ||
+                      incoming().diff(existing()).affectedKeys().hasOnly(['hppAccumulated', 'materialProcurementStatus', 'updatedAt']) ||
+                      incoming().diff(existing()).affectedKeys().hasOnly([
+                        'customerMaterialReceived', 'customerMaterialQty', 'customerMaterialItemName',
+                        'customerMaterialReceivedAt', 'customerMaterialNotes',
+                        'materialProcurementStatus', 'updatedAt'
+                      ]) ||
+                      incoming().diff(existing()).affectedKeys().hasOnly([
+                        'praCetakMockupUploaded', 'praCetakMockupUploadedAt',
+                        'praCetakClientApproved', 'praCetakClientApprovedAt', 'praCetakClientApprovedBy',
+                        'praCetakFilmReady', 'praCetakFilmReadyAt', 'praCetakNotes', 'updatedAt'
+                      ]) ||
+                      incoming().diff(existing()).affectedKeys().hasOnly([
+                        'poNumber', 'orderType', 'requiresPurchasing',
+                        'customerId', 'picName', 'brandName', 'artikel', 'salesId', 'poCategory', 'items',
+                        'totalAmount', 'dpAmount', 'dpDate', 'paymentStatus',
+                        'poDate', 'dueDate', 'designNotes', 'status', 'financeApproved', 'ownerApproved',
+                        'returnedToPenawaran', 'materialProcurementStatus', 'hppAccumulated', 'updatedAt'
+                      ])
+                    );
+      allow delete: if isValidId(poId) && (isDocOwnerOrAdmin() || isSuperAdmin() || isAdmin());
+    }
+
+    match /poDesignImages/{imageId} {
+      allow list: if isEmailVerified();
+      allow get: if isEmailVerified() && isValidId(imageId);
+      allow create: if isEmailVerified() && isValidId(imageId) &&
+                    isValidPoDesignImage(incoming(), imageId) &&
+                    incoming().createdAt == request.time &&
+                    (
+                      exists(/databases/$(database)/documents/customerPos/$(incoming().poId)) ||
+                      existsAfter(/databases/$(database)/documents/customerPos/$(incoming().poId))
+                    );
+      allow update: if false;
+      allow delete: if isEmailVerified() && isValidId(imageId);
+    }
+
+    match /purchasingOrders/{purchId} {
+      allow list: if isEmailVerified() && (existing().ownerId == request.auth.uid || isBootstrappedAdmin());
+      allow get: if isValidId(purchId) && isDocOwnerOrAdmin();
+      allow create: if isEmailVerified() && isValidId(purchId) &&
+                    isValidPurchasingOrder(incoming(), purchId) &&
+                    incoming().ownerId == request.auth.uid &&
+                    incoming().createdAt == request.time &&
+                    incoming().updatedAt == request.time &&
+                    (
+                      exists(/databases/$(database)/documents/masterPartners/$(incoming().supplierId)) ||
+                      existsAfter(/databases/$(database)/documents/masterPartners/$(incoming().supplierId))
+                    ) &&
+                    (
+                      exists(/databases/$(database)/documents/masterItems/$(incoming().itemId)) ||
+                      existsAfter(/databases/$(database)/documents/masterItems/$(incoming().itemId))
+                    ) &&
+                    (
+                      !('poId' in incoming()) ||
+                      incoming().poId == '' ||
+                      exists(/databases/$(database)/documents/customerPos/$(incoming().poId)) ||
+                      existsAfter(/databases/$(database)/documents/customerPos/$(incoming().poId))
+                    );
+      allow update: if isEmailVerified() && isValidId(purchId) &&
+                    isValidPurchasingOrder(incoming(), purchId) &&
+                    isDocOwnerOrAdmin() &&
+                    immutableBasePreserved() &&
+                    incoming().updatedAt == request.time &&
+                    (existing().status != 'received' || isAdmin()) && (
+                      isAdmin() ||
+                      incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) ||
+                      incoming().diff(existing()).affectedKeys().hasOnly(['subconStage', 'updatedAt']) ||
+                      incoming().diff(existing()).affectedKeys().hasOnly(['status', 'subconStage', 'updatedAt'])
+                    );
+      allow delete: if isValidId(purchId) && isDocOwnerOrAdmin();
+    }
+
+    match /deliveryOrders/{doId} {
+      allow list: if isEmailVerified() && (existing().ownerId == request.auth.uid || isBootstrappedAdmin());
+      allow get: if isValidId(doId) && isDocOwnerOrAdmin();
+      allow create: if isEmailVerified() && isValidId(doId) &&
+                    isValidDeliveryOrder(incoming(), doId) &&
+                    incoming().ownerId == request.auth.uid &&
+                    incoming().createdAt == request.time &&
+                    incoming().updatedAt == request.time &&
+                    (
+                      exists(/databases/$(database)/documents/masterPartners/$(incoming().customerId)) ||
+                      existsAfter(/databases/$(database)/documents/masterPartners/$(incoming().customerId))
+                    ) &&
+                    (
+                      exists(/databases/$(database)/documents/masterItems/$(incoming().itemId)) ||
+                      existsAfter(/databases/$(database)/documents/masterItems/$(incoming().itemId))
+                    );
+      allow update: if isEmailVerified() && isValidId(doId) &&
+                    isValidDeliveryOrder(incoming(), doId) &&
+                    isDocOwnerOrAdmin() &&
+                    immutableBasePreserved() &&
+                    incoming().updatedAt == request.time &&
+                    (existing().status != 'delivered' || isAdmin()) && (
+                      isAdmin() ||
+                      incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) ||
+                      incoming().diff(existing()).affectedKeys().hasOnly([
+                        'status', 'recipientName', 'trackingNumber',
+                        'proofImageDataUrl', 'proofImageFileName', 'deliveredAt', 'updatedAt'
+                      ])
+                    );
+      allow delete: if isValidId(doId) && isDocOwnerOrAdmin();
+    }
+
+    match /inventoryMovements/{movementId} {
+      allow list: if isEmailVerified() && (existing().ownerId == request.auth.uid || isBootstrappedAdmin());
+      allow get: if isValidId(movementId) && isDocOwnerOrAdmin();
+      allow create: if isEmailVerified() && isValidId(movementId) &&
+                    isValidInventoryMovement(incoming(), movementId) &&
+                    incoming().ownerId == request.auth.uid &&
+                    incoming().createdAt == request.time &&
+                    (
+                      exists(/databases/$(database)/documents/masterItems/$(incoming().itemId)) ||
+                      existsAfter(/databases/$(database)/documents/masterItems/$(incoming().itemId))
+                    );
+      allow update: if false;
+      allow delete: if isValidId(movementId) && isDocOwnerOrAdmin();
+    }
+
+    match /productionOrders/{orderId} {
+      allow list: if isEmailVerified() && (existing().ownerId == request.auth.uid || isBootstrappedAdmin());
+      allow get: if isValidId(orderId) && isDocOwnerOrAdmin();
+      allow create: if isEmailVerified() && isValidId(orderId) &&
+                    isValidProductionOrder(incoming(), orderId) &&
+                    incoming().ownerId == request.auth.uid &&
+                    incoming().createdAt == request.time &&
+                    incoming().updatedAt == request.time &&
+                    (
+                      incoming().productId == '' ||
+                      exists(/databases/$(database)/documents/masterItems/$(incoming().productId)) ||
+                      existsAfter(/databases/$(database)/documents/masterItems/$(incoming().productId))
+                    ) &&
+                    (
+                      incoming().machineId == '' ||
+                      exists(/databases/$(database)/documents/masterMachines/$(incoming().machineId)) ||
+                      existsAfter(/databases/$(database)/documents/masterMachines/$(incoming().machineId))
+                    ) &&
+                    (
+                      !('poId' in incoming()) ||
+                      incoming().poId == '' ||
+                      exists(/databases/$(database)/documents/customerPos/$(incoming().poId)) ||
+                      existsAfter(/databases/$(database)/documents/customerPos/$(incoming().poId))
+                    );
+      allow update: if isEmailVerified() && isValidId(orderId) &&
+                    isValidProductionOrder(incoming(), orderId) &&
+                    isDocOwnerOrAdmin() &&
+                    immutableBasePreserved() &&
+                    incoming().updatedAt == request.time &&
+                    (existing().status != 'completed' || isAdmin()) && (
+                      isAdmin() ||
+                      incoming().diff(existing()).affectedKeys().hasOnly(['completedQty', 'status', 'notes', 'updatedAt']) ||
+                      incoming().diff(existing()).affectedKeys().hasOnly(['machineId', 'printType', 'targetQty', 'deadline', 'notes', 'updatedAt'])
+                    );
+      allow delete: if isValidId(orderId) && isDocOwnerOrAdmin();
+    }
+
+    match /financeTransactions/{txId} {
+      allow list: if isEmailVerified() && (existing().ownerId == request.auth.uid || isBootstrappedAdmin());
+      allow get: if isValidId(txId) && isDocOwnerOrAdmin();
+      allow create: if isEmailVerified() && isValidId(txId) &&
+                    isValidFinanceTransaction(incoming(), txId) &&
+                    incoming().ownerId == request.auth.uid &&
+                    incoming().createdAt == request.time &&
+                    incoming().updatedAt == request.time;
+      allow update: if isEmailVerified() && isValidId(txId) &&
+                    isValidFinanceTransaction(incoming(), txId) &&
+                    isDocOwnerOrAdmin() &&
+                    immutableBasePreserved() &&
+                    incoming().updatedAt == request.time && (
+                      isAdmin() ||
+                      incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) ||
+                      incoming().diff(existing()).affectedKeys().hasOnly([
+                        'txType', 'category', 'partnerId', 'poId', 'amount', 'txDate', 'description', 'status', 'updatedAt'
+                      ])
+                    );
+      allow delete: if isValidId(txId) && isDocOwnerOrAdmin();
+    }
+  }
+}

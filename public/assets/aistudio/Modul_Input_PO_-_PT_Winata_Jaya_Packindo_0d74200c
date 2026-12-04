@@ -1,0 +1,14 @@
+MODUL INPUT PO & PELACAKAN PESANAN KONSUMEN — PT WINATA JAYA PACKINDO,,,,,,,,,,,,,,,,,
+"Sistem Pencatatan PO Sablon & Kemasan (Cup PP, Paper Bowl, Plastik Packing) | Hak Akses Admin & CS Operasional",,,,,,,,,,,,,,,,,
+TOTAL NILAI PO (ALL),,,,,TOTAL DP MASUK,,,,,,,,JUMLAH PO AKTIF,,,,
+Rp 0,,,,,Rp 0,,,,,,,,2 PO Aktif,,,,
+Akumulasi seluruh nilai pesanan masuk,,,,,Total uang muka konsumen terverifikasi,,,,,,,,Pesanan dalam pengerjaan & pengiriman,,,,
+,,,,,,,,,,,,,,,,,
+No. PO,Tanggal PO,Nama CS,Nama Customer,Brand,No. WhatsApp / Kontak,Kategori PO,Produk / Jenis Kemasan,Qty (Pcs),Harga Satuan (Rp),Total Nilai PO (Rp),Nominal DP (Rp),Tanggal DP Masuk,Sisa Tagihan (Rp),Estimasi Kirim,Status PO,Status Pembayaran,Keterangan / Catatan Desain
+PO/WJP/001/01/2026,2026-01-12,,,SIMPLISIO & BAKMIE LIOH,,Cetak Silinder,,,Rp0,,Rp0,,,,Menunggu Bahan Baku,,
+PO/WJP/002/01/2026,2026-01-12,,,MOMMY SANN,,Cetak Datar,,,Rp0,,Rp0,,,,Menunggu Bahan Baku,,
+,,,,"DAVID BLACK & COFFEE  
+(DB&C)",,Makloon,,,Rp0,,Rp0,,,,Menunggu Bahan Baku,,
+,,,,OSTERIA LUNA ,,Retail (Polos),,,Rp0,,Rp0,,,,Menunggu Bahan Baku,,
+,,,,RESEP BUNDA,,,,,,,,,,,Menunggu Bahan Baku,,
+,,,,SEGEER,,,,,,,,,,,,,

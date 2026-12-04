@@ -1,0 +1,6 @@
+{
+  "name": "WinataERP — PT Winata Jaya Packindo",
+  "description": "Aplikasi ERP real-time PT Winata Jaya Packindo untuk manajemen Master Data otomatis, Inventaris, Produksi kemasan multi-produk, dan Keuangan.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

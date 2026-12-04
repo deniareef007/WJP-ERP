@@ -1,0 +1,412 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Profil pengguna terautentikasi, riwayat login member, dan pengaturan role/rule akses ERP oleh Superadmin.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "photoUrl": { "type": "string", "maxLength": 500 },
+        "role": {
+          "type": "string",
+          "enum": ["superadmin", "admin", "sales", "purchasing", "produksi", "gudang", "finance", "driver", "staff"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "suspended"]
+        },
+        "allowedModules": {
+          "type": "array",
+          "description": "Daftar modul/menu ERP yang diizinkan diakses oleh member (maks 20)."
+        },
+        "canApprove": { "type": "boolean", "description": "Izin melakukan approval (Owner/Finance/ACC Edit Master)." },
+        "canDelete": { "type": "boolean", "description": "Izin menghapus dokumen transaksi atau master data." },
+        "departmentNote": { "type": "string", "maxLength": 200, "description": "Catatan divisi / penugasan rule oleh Superadmin." },
+        "lastLoginAt": { "type": "string", "maxLength": 40, "description": "Timestamp login terakhir member." },
+        "loginCount": { "type": "number", "description": "Jumlah sesi login tercatat." },
+        "schemaVersion": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "email", "role", "createdAt", "updatedAt"]
+    },
+    "MasterItem": {
+      "title": "MasterItem",
+      "description": "Data induk Master Barang / Produk PT Winata Jaya Packindo.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sku": { "type": "string", "minLength": 1, "maxLength": 50, "pattern": "^[A-Z0-9\\-_]+$" },
+        "kategori": { "type": "string", "maxLength": 80 },
+        "jenisProduk": { "type": "string", "maxLength": 100 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "ukuran": { "type": "string", "maxLength": 80 },
+        "itemType": { "type": "string", "enum": ["finished_good", "raw_material"] },
+        "packagingCategory": { "type": "string", "enum": ["Karton", "Plastik", "Label", "Umum"] },
+        "unit": { "type": "string", "enum": ["Pcs", "Roll", "Kg", "Lembar", "Pack", "Bal"] },
+        "currentStock": { "type": "number" },
+        "minStock": { "type": "number" },
+        "unitCost": { "type": "number" },
+        "sellingPrice": { "type": "number" },
+        "contentPerPack": { "type": "number" },
+        "specs": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "ownerId", "sku", "kategori", "jenisProduk", "name", "ukuran",
+        "itemType", "packagingCategory", "unit", "currentStock", "minStock",
+        "unitCost", "sellingPrice", "specs", "createdAt", "updatedAt"
+      ]
+    },
+    "MasterItemEditRequest": {
+      "title": "MasterItemEditRequest",
+      "description": "Pengajuan perubahan (edit) Master Produk yang wajib mendapatkan Approval Owner sebelum diterapkan ke masterItems.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "itemId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "previousData": { "type": "object", "description": "Snapshot data Master Produk sebelum perubahan." },
+        "proposedData": { "type": "object", "description": "Snapshot data Master Produk yang diajukan untuk disetujui Owner." },
+        "reason": { "type": "string", "maxLength": 240 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "requestedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "requestedByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "requestedByEmail": { "type": "string", "format": "email", "maxLength": 200 },
+        "reviewedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reviewedByName": { "type": "string", "maxLength": 120 },
+        "reviewedByEmail": { "type": "string", "format": "email", "maxLength": 200 },
+        "reviewNote": { "type": "string", "maxLength": 240 },
+        "reviewedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "ownerId", "itemId", "previousData", "proposedData",
+        "reason", "status", "requestedByUid", "requestedByName",
+        "requestedByEmail", "createdAt", "updatedAt"
+      ]
+    },
+    "MasterPartner": {
+      "title": "MasterPartner",
+      "description": "Data induk Master Konsumen (multi-brand & alamat terpisah) dan Supplier.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "minLength": 1, "maxLength": 50, "pattern": "^[A-Z0-9\\-_]+$" },
+        "databaseHp": { "type": "string", "maxLength": 40 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "partnerType": { "type": "string", "enum": ["customer", "supplier"] },
+        "brandOutlets": { "type": "array", "description": "Daftar Brand dan Alamat terpisah per konsumen (maks 30)." },
+        "phone": { "type": "string", "maxLength": 50 },
+        "secondPhone": { "type": "string", "maxLength": 50 },
+        "city": { "type": "string", "maxLength": 240 },
+        "paymentTerms": { "type": "string", "enum": ["Tunai", "NET 14", "NET 30", "NET 45"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "ownerId", "code", "databaseHp", "name", "partnerType",
+        "brandOutlets", "phone", "secondPhone", "city", "paymentTerms", "createdAt", "updatedAt"
+      ]
+    },
+    "MasterEmployee": {
+      "title": "MasterEmployee",
+      "description": "Data induk karyawan dan tim operasional PT Winata Jaya Packindo.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "minLength": 2, "maxLength": 40, "pattern": "^[A-Z0-9\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "roleTitle": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "department": { "type": "string", "enum": ["Sales & CS", "Produksi", "Gudang", "Purchasing", "Keuangan", "Manajemen"] },
+        "phone": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["active", "inactive"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "code", "name", "roleTitle", "department", "phone", "status", "createdAt", "updatedAt"]
+    },
+    "MasterMachine": {
+      "title": "MasterMachine",
+      "description": "Data induk mesin dan lini produksi.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "minLength": 2, "maxLength": 40, "pattern": "^[A-Z0-9\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "lineCategory": { "type": "string", "enum": ["Karton", "Plastik", "Label"] },
+        "capacityPerHour": { "type": "number" },
+        "status": { "type": "string", "enum": ["running", "idle", "maintenance"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "code", "name", "lineCategory", "capacityPerHour", "status", "createdAt", "updatedAt"]
+    },
+    "MasterBom": {
+      "title": "MasterBom",
+      "description": "Resep Bill of Materials produk jadi ke bahan baku.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "materials": { "type": "array", "description": "Daftar bahan baku (maks 20)." },
+        "notes": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "productId", "materials", "notes", "createdAt", "updatedAt"]
+    },
+    "CustomerPo": {
+      "title": "CustomerPo",
+      "description": "Purchase Order pelanggan (1 PO = 1 Brand, multi-item variatif, CS, Kategori PO, DP & catatan desain).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "poNumber": { "type": "string", "minLength": 3, "maxLength": 50, "pattern": "^[A-Z0-9\\-/]+$" },
+        "orderType": { "type": "string", "enum": ["regular", "makloon_masuk"], "description": "Jenis order: Order Reguler (Bahan dari WJP) atau Makloon Masuk (Barang Konsumen Dicetak di WJP)." },
+        "requiresPurchasing": { "type": "boolean", "description": "Penanda apakah SO memerlukan Purchasing bahan baku (false untuk Makloon Masuk)." },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "picName": { "type": "string", "maxLength": 120 },
+        "brandName": { "type": "string", "maxLength": 100 },
+        "artikel": { "type": "string", "maxLength": 150 },
+        "salesId": { "type": "string", "maxLength": 128 },
+        "poCategory": {
+          "type": "string",
+          "enum": ["Cetak Datar", "Cetak Silinder", "Retail (Polos)", "Makloon Datar", "Makloon Silinder", "Offset & Printing", "Sample"]
+        },
+        "items": { "type": "array", "description": "Daftar item PO variatif dari Master Barang (maks 20), termasuk kategori order per produk, jenis cetakan (1 Sisi / 2 Sisi / 3 Sisi / 4 Sisi / Full Color / Custom), artikel opsional, dan customItemName manual untuk Offset & Printing." },
+        "totalAmount": { "type": "number" },
+        "dpAmount": { "type": "number" },
+        "dpDate": { "type": "string", "maxLength": 20 },
+        "paymentStatus": { "type": "string", "enum": ["Belum Bayar", "DP Masuk", "Lunas"] },
+        "poDate": { "type": "string", "minLength": 8, "maxLength": 20 },
+        "dueDate": { "type": "string", "minLength": 8, "maxLength": 20 },
+        "designNotes": { "type": "string", "maxLength": 240 },
+        "status": { "type": "string", "enum": ["draft", "confirmed", "in_production", "shipped", "completed"] },
+        "financeApproved": { "type": "boolean", "description": "Persetujuan Finance untuk DP kurang dari 50%." },
+        "ownerApproved": { "type": "boolean", "description": "Persetujuan Owner untuk DP kurang dari 50%." },
+        "returnedToPenawaran": { "type": "boolean", "description": "Penanda jika Sales Order dikembalikan ke menu Buat Penawaran." },
+        "materialProcurementStatus": { "type": "string", "enum": ["pending", "ready"], "description": "Status pengadaan bahan baku terikat Job-Order Purchasing atau penerimaan bahan konsumen Makloon Masuk." },
+        "hppAccumulated": { "type": "number", "description": "Akumulasi biaya pembelian bahan baku & tarif makloon (HPP) yang terikat langsung ke Nomor SO ini." },
+        "customerMaterialReceived": { "type": "boolean", "description": "Menandai bahan titipan konsumen untuk order Makloon Masuk sudah diterima ke Gudang (HPP Rp0)." },
+        "customerMaterialQty": { "type": "number", "description": "Jumlah bahan titipan konsumen yang diterima di Gudang untuk Makloon Masuk." },
+        "customerMaterialItemName": { "type": "string", "maxLength": 180, "description": "Nama / deskripsi bahan titipan konsumen yang diterima di Gudang." },
+        "customerMaterialReceivedAt": { "type": "string", "maxLength": 30, "description": "Tanggal penerimaan bahan titipan konsumen." },
+        "customerMaterialNotes": { "type": "string", "maxLength": 240, "description": "Catatan gudang saat penerimaan bahan titipan konsumen." },
+        "praCetakMockupUploaded": { "type": "boolean", "description": "Tahap 1 Pra-Cetak: Upload mockup final oleh Designer." },
+        "praCetakMockupUploadedAt": { "type": "string", "maxLength": 30, "description": "Tanggal upload mockup final Pra-Cetak." },
+        "praCetakClientApproved": { "type": "boolean", "description": "Tahap 2 Pra-Cetak: ACC Mockup Klien oleh CS." },
+        "praCetakClientApprovedAt": { "type": "string", "maxLength": 30, "description": "Tanggal ACC Mockup Klien." },
+        "praCetakClientApprovedBy": { "type": "string", "maxLength": 120, "description": "Nama CS / user yang mengonfirmasi ACC Mockup Klien." },
+        "praCetakFilmReady": { "type": "boolean", "description": "Tahap 3 Pra-Cetak: Print Mockup & Film/Screen Siap naik cetak." },
+        "praCetakFilmReadyAt": { "type": "string", "maxLength": 30, "description": "Tanggal Print Mockup & Film/Screen Siap." },
+        "praCetakNotes": { "type": "string", "maxLength": 240, "description": "Catatan tim Pra-Cetak / Afduk." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "poNumber", "customerId", "brandName", "salesId", "poCategory", "items", "totalAmount", "dpAmount", "dpDate", "paymentStatus", "poDate", "dueDate", "designNotes", "status", "createdAt", "updatedAt"]
+    },
+    "PoDesignImage": {
+      "title": "PoDesignImage",
+      "description": "Lampiran gambar desain/sample atau mockup final per produk pada Penawaran, Sales Order, dan Pra-Cetak.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "poId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "itemIndex": { "type": "integer", "description": "Indeks baris produk (0-based) pada Penawaran/Sales Order." },
+        "itemId": { "type": "string", "maxLength": 128, "description": "ID produk Master Barang terkait (opsional)." },
+        "imageKind": { "type": "string", "enum": ["sample", "mockup_final"], "description": "Jenis lampiran: sample desain Penawaran atau mockup final Pra-Cetak." },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "dataUrl": { "type": "string", "minLength": 10, "maxLength": 450000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "poId", "fileName", "dataUrl", "createdAt"]
+    },
+    "PurchasingOrder": {
+      "title": "PurchasingOrder",
+      "description": "Pembelian bahan baku ke supplier yang menambah stok gudang saat diterima.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "purchNumber": { "type": "string", "minLength": 3, "maxLength": 50, "pattern": "^[A-Z0-9\\-]+$" },
+        "purchaseType": { "type": "string", "enum": ["job_order", "makloon_jasa_subkon", "makloon_terima_jadi", "general_stock"], "description": "Tipe pembelian: Belanja Bahan Baku (Per SO), Tarif Makloon Jasa Subkon, Tarif Makloon Subkon Terima Jadi, atau Belanja Stok Umum." },
+        "poId": { "type": "string", "maxLength": 128, "description": "ID Sales Order / PO Konsumen jika tipe pembelian terikat SO." },
+        "poNumber": { "type": "string", "maxLength": 50, "description": "Nomor SO / PO Konsumen terkait." },
+        "subconStage": { "type": "string", "enum": ["pending_dispatch", "sent_to_vendor", "received_from_vendor"], "description": "Status progres pengiriman bahan ke vendor untuk Tarif Makloon Jasa Subkon." },
+        "supplierId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "itemId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "qty": { "type": "number" },
+        "unitCost": { "type": "number" },
+        "totalAmount": { "type": "number" },
+        "orderDate": { "type": "string", "minLength": 8, "maxLength": 20 },
+        "status": { "type": "string", "enum": ["ordered", "received"] },
+        "notes": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "purchNumber", "supplierId", "itemId", "qty", "unitCost", "totalAmount", "orderDate", "status", "notes", "createdAt", "updatedAt"]
+    },
+    "DeliveryOrder": {
+      "title": "DeliveryOrder",
+      "description": "Surat Jalan & pengiriman barang jadi ke konsumen (mendukung pengiriman parsial & Gudang Titipan Klien).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "doNumber": { "type": "string", "minLength": 3, "maxLength": 50, "pattern": "^[A-Z0-9\\-]+$" },
+        "poId": { "type": "string", "maxLength": 128 },
+        "poItemIndex": { "type": "integer", "description": "Indeks item produk pada Sales Order (opsional)." },
+        "customerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "itemId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "qty": { "type": "number" },
+        "keepRemainingInClientStorage": { "type": "boolean", "description": "Menandai sisa barang yang belum dikirim masuk alokasi Stok Gudang Titipan Klien." },
+        "titipGudangQty": { "type": "number", "description": "Sisa qty pesanan yang dialokasikan sebagai Gudang Titipan Klien saat DO diterbitkan." },
+        "shipDate": { "type": "string", "minLength": 8, "maxLength": 20 },
+        "driverName": { "type": "string", "maxLength": 80 },
+        "vehicleNo": { "type": "string", "maxLength": 30 },
+        "status": { "type": "string", "enum": ["ready", "shipped", "delivered"] },
+        "recipientName": { "type": "string", "maxLength": 120, "description": "Nama penerima barang saat konfirmasi terkirim." },
+        "trackingNumber": { "type": "string", "maxLength": 80, "description": "Nomor resi ekspedisi (opsional)." },
+        "proofImageDataUrl": { "type": "string", "maxLength": 450000, "description": "Foto bukti serah terima & surat jalan bertanda tangan (data URL terkompresi)." },
+        "proofImageFileName": { "type": "string", "maxLength": 140, "description": "Nama file foto bukti serah terima." },
+        "deliveredAt": { "type": "string", "maxLength": 40, "description": "Timestamp konfirmasi barang diterima konsumen." },
+        "notes": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "doNumber", "poId", "customerId", "itemId", "qty", "shipDate", "driverName", "vehicleNo", "status", "notes", "createdAt", "updatedAt"]
+    },
+    "InventoryMovement": {
+      "title": "InventoryMovement",
+      "description": "Riwayat mutasi stok masuk, keluar, dan penyesuaian.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "itemId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "movementType": { "type": "string", "enum": ["in", "out", "adjustment"] },
+        "quantity": { "type": "number" },
+        "referenceNo": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "notes": { "type": "string", "maxLength": 240 },
+        "isConsignment": { "type": "boolean", "description": "Menandai mutasi stok titipan bahan konsumen Makloon Masuk (bernilai HPP Rp0)." },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "itemId", "movementType", "quantity", "referenceNo", "notes", "createdAt"]
+    },
+    "ProductionOrder": {
+      "title": "ProductionOrder",
+      "description": "Surat Perintah Kerja (SPK) produksi real-time terhubung ke Sales Order dan jenis cetak.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "spkNumber": { "type": "string", "minLength": 3, "maxLength": 50, "pattern": "^[A-Z0-9\\-]+$" },
+        "poId": { "type": "string", "maxLength": 128, "description": "ID Sales Order terkait (opsional)." },
+        "poNumber": { "type": "string", "maxLength": 50, "description": "Nomor Sales Order terkait (opsional)." },
+        "printType": { "type": "string", "maxLength": 60, "description": "Jenis cetak SPK (mis. Sablon Cup, Sablon Datar, Digital)." },
+        "productId": { "type": "string", "maxLength": 128 },
+        "productName": { "type": "string", "maxLength": 180, "description": "Nama produk/item SPK (termasuk item manual Offset & Printing)." },
+        "machineId": { "type": "string", "maxLength": 128 },
+        "targetQty": { "type": "number" },
+        "completedQty": { "type": "number" },
+        "status": { "type": "string", "enum": ["queued", "in_progress", "qc", "completed"] },
+        "deadline": { "type": "string", "minLength": 8, "maxLength": 20 },
+        "notes": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "spkNumber", "productId", "machineId", "targetQty", "completedQty", "status", "deadline", "notes", "createdAt", "updatedAt"]
+    },
+    "FinanceTransaction": {
+      "title": "FinanceTransaction",
+      "description": "Pencatatan AR, tagihan, pemasukan, dan pengeluaran.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "docNumber": { "type": "string", "minLength": 3, "maxLength": 50, "pattern": "^[A-Z0-9\\-]+$" },
+        "txType": { "type": "string", "enum": ["income", "expense"] },
+        "category": { "type": "string", "enum": ["Penjualan Produk", "Pembelian Bahan", "Operasional Pabrik", "Gaji & Utilitas"] },
+        "partnerId": { "type": "string", "maxLength": 128 },
+        "poId": { "type": "string", "maxLength": 128, "description": "Referensi ID Sales Order / PO terkait (opsional)." },
+        "amount": { "type": "number" },
+        "txDate": { "type": "string", "minLength": 8, "maxLength": 20 },
+        "description": { "type": "string", "minLength": 2, "maxLength": 240 },
+        "status": { "type": "string", "enum": ["paid", "pending"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "docNumber", "txType", "category", "partnerId", "amount", "txDate", "description", "status", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Profil pengguna ERP yang diisolasi per UID."
+    },
+    "/masterItems/{itemId}": {
+      "schema": { "$ref": "#/entities/MasterItem" },
+      "description": "Koleksi Master Barang / Produk & Bahan Baku."
+    },
+    "/masterItemEditRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/MasterItemEditRequest" },
+      "description": "Antrean pengajuan edit Master Produk yang memerlukan persetujuan Owner."
+    },
+    "/masterPartners/{partnerId}": {
+      "schema": { "$ref": "#/entities/MasterPartner" },
+      "description": "Koleksi Master Konsumen (multi-brand) & Supplier."
+    },
+    "/masterEmployees/{employeeId}": {
+      "schema": { "$ref": "#/entities/MasterEmployee" },
+      "description": "Koleksi Master Karyawan."
+    },
+    "/masterMachines/{machineId}": {
+      "schema": { "$ref": "#/entities/MasterMachine" },
+      "description": "Koleksi Master Mesin Produksi."
+    },
+    "/masterBoms/{bomId}": {
+      "schema": { "$ref": "#/entities/MasterBom" },
+      "description": "Koleksi Master Resep BOM."
+    },
+    "/customerPos/{poId}": {
+      "schema": { "$ref": "#/entities/CustomerPo" },
+      "description": "Koleksi Purchase Order Pelanggan."
+    },
+    "/poDesignImages/{imageId}": {
+      "schema": { "$ref": "#/entities/PoDesignImage" },
+      "description": "Koleksi lampiran gambar desain per Purchase Order."
+    },
+    "/purchasingOrders/{purchId}": {
+      "schema": { "$ref": "#/entities/PurchasingOrder" },
+      "description": "Koleksi Input Purchasing Bahan Baku."
+    },
+    "/deliveryOrders/{doId}": {
+      "schema": { "$ref": "#/entities/DeliveryOrder" },
+      "description": "Koleksi Delivery Order / Surat Jalan."
+    },
+    "/inventoryMovements/{movementId}": {
+      "schema": { "$ref": "#/entities/InventoryMovement" },
+      "description": "Koleksi log mutasi stok gudang."
+    },
+    "/productionOrders/{orderId}": {
+      "schema": { "$ref": "#/entities/ProductionOrder" },
+      "description": "Koleksi SPK Produksi Real-Time."
+    },
+    "/financeTransactions/{txId}": {
+      "schema": { "$ref": "#/entities/FinanceTransaction" },
+      "description": "Koleksi Monitoring AR & Keuangan."
+    }
+  }
+}
