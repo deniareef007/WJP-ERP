@@ -3,6 +3,7 @@ import { CustomerPo } from '../types/erp';
 export type PenawaranStatusCode =
   | 'belum_persetujuan'
   | 'menunggu_dp'
+  | 'acc_tanpa_dp'
   | 'dp_lt_50_pending'
   | 'dp_lt_50_approved'
   | 'dp_50'
@@ -12,6 +13,7 @@ export type PenawaranStatusCode =
 export type PenawaranStatusLabel =
   | 'Belum ada persetujuan'
   | 'Menunggu Bayar DP'
+  | 'ACC Tanpa DP'
   | 'DP < 50%'
   | 'DP 50%'
   | 'DP > 50%'
@@ -61,6 +63,20 @@ export function computePenawaranStatus(
   const dpPercent = Math.min(100, Math.round(ratio * 1000) / 10);
 
   if (dp <= 0) {
+    if (financeApproved && ownerApproved) {
+      return {
+        code: 'acc_tanpa_dp',
+        label: 'ACC Tanpa DP',
+        dpPercent: 0,
+        needsApproval: false,
+        financeApproved: true,
+        ownerApproved: true,
+        isFullyApproved: true,
+        returnedToPenawaran,
+        eligibleForSalesOrder: !returnedToPenawaran,
+        badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+      };
+    }
     return {
       code: 'menunggu_dp',
       label: 'Menunggu Bayar DP',

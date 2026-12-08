@@ -275,11 +275,15 @@ interface ErpContextValue {
         CustomerPo,
         | 'salesId'
         | 'poCategory'
+        | 'dpAmount'
+        | 'dpDate'
         | 'paymentStatus'
         | 'status'
         | 'financeApproved'
         | 'ownerApproved'
         | 'returnedToPenawaran'
+        | 'materialProcurementStatus'
+        | 'customerMaterialReceived'
       >
     >
   ) => Promise<void>;
@@ -2648,25 +2652,51 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
           CustomerPo,
           | 'salesId'
           | 'poCategory'
+          | 'dpAmount'
+          | 'dpDate'
           | 'paymentStatus'
           | 'status'
           | 'financeApproved'
           | 'ownerApproved'
           | 'returnedToPenawaran'
+          | 'materialProcurementStatus'
+          | 'customerMaterialReceived'
         >
       >
     ) => {
       try {
+        const cleanPatch: Record<string, unknown> = { ...patch };
+        if (typeof patch.dpAmount === 'number') {
+          const safeDp = clampNonNegativeNumber(patch.dpAmount);
+          cleanPatch.dpAmount = safeDp;
+          if (!patch.paymentStatus) {
+            const existing = posById[poId];
+            const total = Number(existing?.totalAmount) || 0;
+            cleanPatch.paymentStatus =
+              total > 0 && safeDp >= total
+                ? 'Lunas'
+                : safeDp > 0
+                ? 'DP Masuk'
+                : 'Belum Bayar';
+          }
+        }
+        if (typeof patch.dpDate === 'string') {
+          cleanPatch.dpDate = clampText(patch.dpDate, 20);
+        }
+
         await updateDoc(doc(db, 'customerPos', poId), {
-          ...patch,
+          ...cleanPatch,
           updatedAt: serverTimestamp(),
         });
-        pushToast({ title: 'Data Penawaran / Order diperbarui', variant: 'info' });
+        pushToast({
+          title: 'Status Penawaran / Order Diperbarui',
+          variant: 'success',
+        });
       } catch (error) {
         handleFirestoreError(error, OperationType.UPDATE, `customerPos/${poId}`);
       }
     },
-    [pushToast]
+    [posById, pushToast]
   );
 
   const deleteCustomerPo = useCallback(

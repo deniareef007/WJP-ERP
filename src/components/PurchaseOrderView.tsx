@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowRight,
   CheckCircle2,
   Copy,
   Edit3,
@@ -25,7 +26,13 @@ import {
   PoStatus,
   PrintSidesType,
 } from '../types/erp';
-import { formatDateID, formatIDR, formatNumber, matchesPeriod } from '../utils/formatters';
+import {
+  formatDateID,
+  formatIDR,
+  formatNumber,
+  getTodayISO,
+  matchesPeriod,
+} from '../utils/formatters';
 import { compressDesignImage } from '../utils/imageUpload';
 import { downloadPenawaranPdf } from '../utils/penawaranPdf';
 import { computePenawaranStatus } from '../utils/penawaranStatus';
@@ -60,6 +67,8 @@ export function PurchaseOrderView({
 }: PurchaseOrderViewProps) {
   const isPenawaran = viewMode === 'penawaran';
   const {
+    isSuperAdmin,
+    isOwner,
     customerPos,
     partners,
     items,
@@ -72,6 +81,7 @@ export function PurchaseOrderView({
     employeesById,
     designImagesByPoId,
     saveCustomerPo,
+    updatePoStatus,
     updatePoQuickField,
     deleteCustomerPo,
     pushToast,
@@ -93,8 +103,168 @@ export function PurchaseOrderView({
   const [lightboxImage, setLightboxImage] = useState<{ fileName: string; dataUrl: string } | null>(
     null
   );
+  const [quickStatusPo, setQuickStatusPo] = useState<CustomerPo | null>(null);
+  const [quickDpAmount, setQuickDpAmount] = useState<string>('0');
+  const [quickDpDate, setQuickDpDate] = useState<string>('');
+  const [quickFinanceApproved, setQuickFinanceApproved] = useState<boolean>(false);
+  const [quickOwnerApproved, setQuickOwnerApproved] = useState<boolean>(false);
+  const [quickReturned, setQuickReturned] = useState<boolean>(false);
+  const [quickPoStatus, setQuickPoStatus] = useState<PoStatus>('draft');
+  const [quickPaymentStatus, setQuickPaymentStatus] = useState<PoPaymentStatus>('Belum Bayar');
+  const [savingQuickStatus, setSavingQuickStatus] = useState<boolean>(false);
   const rowDesignInputRefs = useRef<Record<number, HTMLInputElement | null>>({});
   const brandPickerRef = useRef<HTMLDivElement | null>(null);
+
+  const openQuickStatusModal = (po: CustomerPo) => {
+    setQuickStatusPo(po);
+    setQuickDpAmount(String(Number(po.dpAmount) || 0));
+    setQuickDpDate(po.dpDate || getTodayISO());
+    setQuickFinanceApproved(Boolean(po.financeApproved));
+    setQuickOwnerApproved(Boolean(po.ownerApproved));
+    setQuickReturned(Boolean(po.returnedToPenawaran));
+    setQuickPoStatus(po.status || 'draft');
+    setQuickPaymentStatus(po.paymentStatus || 'Belum Bayar');
+  };
+
+  const handleSuperAdminPenawaranPreset = async (po: CustomerPo, preset: string) => {
+    const total = Math.max(0, Number(po.totalAmount) || 0);
+    const today = getTodayISO();
+
+    if (preset === 'custom_dp') {
+      openQuickStatusModal(po);
+      return;
+    }
+
+    if (preset === 'menunggu_dp') {
+      await updatePoQuickField(po.id, {
+        dpAmount: 0,
+        dpDate: '',
+        paymentStatus: 'Belum Bayar',
+        financeApproved: false,
+        ownerApproved: false,
+        returnedToPenawaran: false,
+        status: 'draft',
+      });
+      return;
+    }
+
+    if (preset === 'acc_tanpa_dp') {
+      await updatePoQuickField(po.id, {
+        financeApproved: true,
+        ownerApproved: true,
+        returnedToPenawaran: false,
+        status: po.status === 'draft' ? 'confirmed' : po.status,
+      });
+      pushToast({
+        title: 'Masuk Sales Order (ACC Tanpa DP)',
+        description: `${po.poNumber} langsung dipindahkan ke menu Sales Order.`,
+        variant: 'success',
+      });
+      return;
+    }
+
+    if (preset === 'dp_50') {
+      const half = Math.round(total * 0.5);
+      await updatePoQuickField(po.id, {
+        dpAmount: half,
+        dpDate: po.dpDate || today,
+        paymentStatus: half >= total && total > 0 ? 'Lunas' : 'DP Masuk',
+        financeApproved: true,
+        ownerApproved: true,
+        returnedToPenawaran: false,
+        status: po.status === 'draft' ? 'confirmed' : po.status,
+      });
+      pushToast({
+        title: 'DP 50% — Masuk Sales Order',
+        description: `${po.poNumber} (${formatIDR(half)}) sudah aktif di Sales Order.`,
+        variant: 'success',
+      });
+      return;
+    }
+
+    if (preset === 'lunas_100') {
+      await updatePoQuickField(po.id, {
+        dpAmount: total,
+        dpDate: po.dpDate || today,
+        paymentStatus: 'Lunas',
+        financeApproved: true,
+        ownerApproved: true,
+        returnedToPenawaran: false,
+        status: po.status === 'draft' ? 'confirmed' : po.status,
+      });
+      pushToast({
+        title: 'Lunas 100% — Masuk Sales Order',
+        description: `${po.poNumber} (${formatIDR(total)}) sudah aktif di Sales Order.`,
+        variant: 'success',
+      });
+      return;
+    }
+
+    if (preset === 'return_penawaran') {
+      await updatePoQuickField(po.id, {
+        returnedToPenawaran: true,
+        financeApproved: false,
+        ownerApproved: false,
+      });
+    }
+  };
+
+  const handleSaveQuickStatus = async (forceToSalesOrder = false) => {
+    if (!quickStatusPo || savingQuickStatus) return;
+    setSavingQuickStatus(true);
+    try {
+      const total = Math.max(0, Number(quickStatusPo.totalAmount) || 0);
+      const parsedDp = Math.max(0, Number(String(quickDpAmount).replace(/[^\d.]/g, '')) || 0);
+      const derivedPayment: PoPaymentStatus =
+        isSuperAdmin && quickPaymentStatus === 'Lunas' && parsedDp === (Number(quickStatusPo.dpAmount) || 0)
+          ? 'Lunas'
+          : total > 0 && parsedDp >= total
+          ? 'Lunas'
+          : parsedDp > 0
+          ? 'DP Masuk'
+          : 'Belum Bayar';
+
+      const finalFinance = forceToSalesOrder ? true : quickFinanceApproved;
+      const finalOwner = forceToSalesOrder ? true : quickOwnerApproved;
+      const finalReturned = forceToSalesOrder ? false : quickReturned;
+
+      const preview = computePenawaranStatus({
+        totalAmount: total,
+        dpAmount: parsedDp,
+        financeApproved: finalFinance,
+        ownerApproved: finalOwner,
+        returnedToPenawaran: finalReturned,
+      });
+
+      const finalPoStatus: PoStatus =
+        forceToSalesOrder && quickPoStatus === 'draft'
+          ? 'confirmed'
+          : preview.eligibleForSalesOrder && quickPoStatus === 'draft'
+          ? 'confirmed'
+          : quickPoStatus;
+
+      await updatePoQuickField(quickStatusPo.id, {
+        dpAmount: parsedDp,
+        dpDate: parsedDp > 0 ? quickDpDate || getTodayISO() : '',
+        paymentStatus: derivedPayment,
+        financeApproved: finalFinance,
+        ownerApproved: finalOwner,
+        returnedToPenawaran: finalReturned,
+        status: finalPoStatus,
+      });
+
+      if (preview.eligibleForSalesOrder) {
+        pushToast({
+          title: 'Penawaran Masuk Sales Order',
+          description: `${quickStatusPo.poNumber} sekarang aktif di menu Sales Order.`,
+          variant: 'success',
+        });
+      }
+      setQuickStatusPo(null);
+    } finally {
+      setSavingQuickStatus(false);
+    }
+  };
 
   const customers = useMemo(
     () => partners.filter((p) => p.partnerType === 'customer'),
@@ -920,9 +1090,16 @@ export function PurchaseOrderView({
                         {formatIDR(po.totalAmount)}
                       </td>
 
-                      {/* Nominal DP (Rp) */}
+                      {/* Nominal DP (Rp) — klik untuk input cepat DP */}
                       <td className="px-3 py-2.5 text-right font-mono tabular-nums font-semibold text-emerald-700 whitespace-nowrap">
-                        {formatIDR(po.dpAmount || 0)}
+                        <button
+                          type="button"
+                          onClick={() => openQuickStatusModal(po)}
+                          className="inline-flex items-center gap-1 hover:underline cursor-pointer text-right"
+                          title="Klik untuk input / ubah nominal DP"
+                        >
+                          {formatIDR(po.dpAmount || 0)}
+                        </button>
                       </td>
 
                       {/* Tanggal DP Masuk */}
@@ -940,12 +1117,15 @@ export function PurchaseOrderView({
                         {formatDateID(po.dueDate)}
                       </td>
 
-                      {/* Status Penawaran (Otomatis; hanya tampil di menu Buat Penawaran) */}
+                      {/* Status Penawaran (Klik untuk input DP / ubah status; Superadmin bisa ubah 1 klik) */}
                       {isPenawaran && (
                         <td className="px-3 py-2 whitespace-nowrap">
-                          <div className="space-y-1.5 min-w-[175px]">
-                            <div
-                              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-bold ${penawaranStatus.badgeClass}`}
+                          <div className="space-y-1.5 min-w-[190px]">
+                            <button
+                              type="button"
+                              onClick={() => openQuickStatusModal(po)}
+                              title="Klik untuk input DP atau ubah status Penawaran"
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-all hover:brightness-95 hover:shadow-xs cursor-pointer ${penawaranStatus.badgeClass}`}
                             >
                               <span>{penawaranStatus.label}</span>
                               {penawaranStatus.dpPercent > 0 &&
@@ -955,7 +1135,50 @@ export function PurchaseOrderView({
                                     ({penawaranStatus.dpPercent}%)
                                   </span>
                                 )}
-                            </div>
+                              <Edit3 className="w-3 h-3 opacity-60 shrink-0" />
+                            </button>
+
+                            {isSuperAdmin && (
+                              <div>
+                                <select
+                                  value={
+                                    penawaranStatus.returnedToPenawaran
+                                      ? 'return_penawaran'
+                                      : penawaranStatus.code === 'dp_lt_50_pending' ||
+                                        penawaranStatus.code === 'dp_lt_50_approved' ||
+                                        penawaranStatus.code === 'dp_gt_50'
+                                      ? 'custom_dp'
+                                      : penawaranStatus.code
+                                  }
+                                  onChange={(e) =>
+                                    void handleSuperAdminPenawaranPreset(po, e.target.value)
+                                  }
+                                  aria-label={`Ubah status penawaran ${po.poNumber}`}
+                                  className="w-full max-w-[195px] px-2 py-1 rounded-md border border-slate-300 bg-white text-[10px] font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
+                                >
+                                  <option value="menunggu_dp">Menunggu Bayar DP (0%)</option>
+                                  <option value="custom_dp">Input Nominal DP...</option>
+                                  <option value="dp_50">DP 50% → Masuk SO</option>
+                                  <option value="lunas_100">Lunas 100% → Masuk SO</option>
+                                  <option value="acc_tanpa_dp">ACC Tanpa DP → Masuk SO</option>
+                                  <option value="return_penawaran">Kembalikan ke Penawaran</option>
+                                </select>
+                              </div>
+                            )}
+
+                            {!isSuperAdmin &&
+                              penawaranStatus.code === 'menunggu_dp' &&
+                              !penawaranStatus.returnedToPenawaran && (
+                                <div>
+                                  <button
+                                    type="button"
+                                    onClick={() => openQuickStatusModal(po)}
+                                    className="px-2 py-0.5 rounded border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 text-[10px] font-semibold cursor-pointer"
+                                  >
+                                    + Input DP / Masuk SO
+                                  </button>
+                                </div>
+                              )}
 
                             {penawaranStatus.needsApproval ? (
                               <div className="space-y-1">
@@ -1104,14 +1327,36 @@ export function PurchaseOrderView({
                         </div>
                       </td>
 
-                      {/* Status PO Otomatis */}
+                      {/* Status PO Otomatis (+ Override Superadmin) */}
                       <td className="px-3 py-2.5 whitespace-nowrap">
-                        <div className="space-y-1 min-w-[170px]">
-                          <span
-                            className={`inline-flex items-center px-2.5 py-1 rounded-lg border text-[11px] font-bold ${autoStatus.badgeClass}`}
+                        <div className="space-y-1 min-w-[175px]">
+                          <button
+                            type="button"
+                            onClick={() => openQuickStatusModal(po)}
+                            title="Klik untuk ubah status & DP"
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-bold hover:brightness-95 cursor-pointer ${autoStatus.badgeClass}`}
                           >
-                            {autoStatus.label}
-                          </span>
+                            <span>{autoStatus.label}</span>
+                            {isSuperAdmin && <Edit3 className="w-3 h-3 opacity-60 shrink-0" />}
+                          </button>
+                          {isSuperAdmin && (
+                            <div>
+                              <select
+                                value={po.status || 'draft'}
+                                onChange={(e) =>
+                                  void updatePoStatus(po.id, e.target.value as PoStatus)
+                                }
+                                aria-label={`Ubah status PO ${po.poNumber}`}
+                                className="w-full max-w-[170px] px-2 py-0.5 rounded-md border border-slate-200 bg-slate-50 text-[10px] font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
+                              >
+                                <option value="draft">Draft (Penawaran)</option>
+                                <option value="confirmed">Confirmed (Sales Order)</option>
+                                <option value="in_production">In Production (Produksi)</option>
+                                <option value="shipped">Shipped (Dikirim)</option>
+                                <option value="completed">Completed (Selesai)</option>
+                              </select>
+                            </div>
+                          )}
                           <div className="text-[10px] text-slate-500 font-mono">
                             Kirim: {formatNumber(autoStatus.deliveredQty)} /{' '}
                             {formatNumber(autoStatus.orderedQty)} Pcs
@@ -2399,6 +2644,246 @@ export function PurchaseOrderView({
           </div>
         </div>
       )}
+      {/* Modal: Quick Input DP & Ubah Status Penawaran / SO */}
+      {quickStatusPo && (() => {
+        const total = Math.max(0, Number(quickStatusPo.totalAmount) || 0);
+        const parsedDp = Math.max(0, Number(String(quickDpAmount).replace(/[^\d.]/g, '')) || 0);
+        const sisa = Math.max(0, total - parsedDp);
+        const preview = computePenawaranStatus({
+          totalAmount: total,
+          dpAmount: parsedDp,
+          financeApproved: quickFinanceApproved,
+          ownerApproved: quickOwnerApproved,
+          returnedToPenawaran: quickReturned,
+        });
+        const cust = partnersById[quickStatusPo.customerId];
+
+        return (
+          <div
+            className="fixed inset-0 z-[55] bg-slate-900/55 flex items-center justify-center p-4"
+            onClick={() => !savingQuickStatus && setQuickStatusPo(null)}
+          >
+            <div
+              className="bg-white border border-slate-200 rounded-2xl max-w-md w-full shadow-2xl overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-5 py-3.5 bg-[#123b5d] text-white flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <h3 className="text-sm font-bold truncate">
+                    Ubah Status &amp; Input DP
+                  </h3>
+                  <p className="text-[11px] text-blue-100 truncate">
+                    {quickStatusPo.poNumber} · {cust?.name || quickStatusPo.brandName || '-'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={savingQuickStatus}
+                  onClick={() => setQuickStatusPo(null)}
+                  className="p-1 text-blue-100 hover:text-white cursor-pointer"
+                  aria-label="Tutup modal status"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-5 space-y-4 text-xs">
+                <div className="grid grid-cols-2 gap-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200">
+                  <div>
+                    <div className="text-[10px] font-semibold text-slate-500">Total Tagihan</div>
+                    <div className="font-mono font-bold text-slate-900 text-sm">
+                      {formatIDR(total)}
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <div className="text-[10px] font-semibold text-slate-500">Sisa Tagihan</div>
+                    <div className="font-mono font-bold text-rose-700 text-sm">
+                      {formatIDR(sisa)}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Preset cepat DP */}
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-bold text-slate-700">Pilih Cepat Nominal DP</div>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {[
+                      { label: '0%', val: 0 },
+                      { label: '30%', val: Math.round(total * 0.3) },
+                      { label: '50%', val: Math.round(total * 0.5) },
+                      { label: '100%', val: total },
+                    ].map((btn) => (
+                      <button
+                        key={btn.label}
+                        type="button"
+                        onClick={() => {
+                          setQuickDpAmount(String(btn.val));
+                          if (btn.val > 0 && !quickDpDate) setQuickDpDate(getTodayISO());
+                          if (btn.val >= total * 0.5 && total > 0) {
+                            setQuickReturned(false);
+                          }
+                        }}
+                        className="py-1.5 px-2 rounded-lg border border-slate-200 bg-white hover:bg-blue-50 hover:border-blue-300 hover:text-blue-700 font-semibold text-[11px] cursor-pointer"
+                      >
+                        {btn.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label className="block font-semibold text-slate-700">Nominal DP (Rp)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={quickDpAmount}
+                      onChange={(e) => setQuickDpAmount(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block font-semibold text-slate-700">Tanggal DP Masuk</label>
+                    <input
+                      type="date"
+                      value={quickDpDate}
+                      onChange={(e) => setQuickDpDate(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                  </div>
+                </div>
+
+                {/* Approval & Override */}
+                {(isSuperAdmin || isOwner || (parsedDp > 0 && total > 0 && parsedDp < total * 0.5)) && (
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+                    <div className="text-[11px] font-bold text-slate-700">
+                      Persetujuan Masuk Sales Order
+                    </div>
+                    <div className="flex flex-wrap gap-3">
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer font-semibold text-slate-700">
+                        <input
+                          type="checkbox"
+                          checked={quickFinanceApproved}
+                          onChange={(e) => setQuickFinanceApproved(e.target.checked)}
+                          className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                        />
+                        ACC Finance
+                      </label>
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer font-semibold text-slate-700">
+                        <input
+                          type="checkbox"
+                          checked={quickOwnerApproved}
+                          onChange={(e) => setQuickOwnerApproved(e.target.checked)}
+                          className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                        />
+                        ACC Owner
+                      </label>
+                      {isSuperAdmin && (
+                        <label className="inline-flex items-center gap-1.5 cursor-pointer font-semibold text-amber-800">
+                          <input
+                            type="checkbox"
+                            checked={quickReturned}
+                            onChange={(e) => setQuickReturned(e.target.checked)}
+                            className="rounded border-slate-300 text-amber-600 focus:ring-amber-500"
+                          />
+                          Tahan di Penawaran
+                        </label>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {isSuperAdmin && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <label className="block font-semibold text-slate-700">Status Order (PO)</label>
+                      <select
+                        value={quickPoStatus}
+                        onChange={(e) => setQuickPoStatus(e.target.value as PoStatus)}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
+                      >
+                        <option value="draft">Draft (Penawaran)</option>
+                        <option value="confirmed">Confirmed (Sales Order)</option>
+                        <option value="in_production">In Production (Produksi)</option>
+                        <option value="shipped">Shipped (Dikirim)</option>
+                        <option value="completed">Completed (Selesai)</option>
+                      </select>
+                    </div>
+                    <div className="space-y-1">
+                      <label className="block font-semibold text-slate-700">Status Pembayaran</label>
+                      <select
+                        value={quickPaymentStatus}
+                        onChange={(e) =>
+                          setQuickPaymentStatus(e.target.value as PoPaymentStatus)
+                        }
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
+                      >
+                        <option value="Belum Bayar">Belum Bayar</option>
+                        <option value="DP Masuk">DP Masuk</option>
+                        <option value="Lunas">Lunas</option>
+                      </select>
+                    </div>
+                  </div>
+                )}
+
+                {/* Pratinjau Hasil */}
+                <div className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border border-slate-200 bg-white">
+                  <span
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-bold ${preview.badgeClass}`}
+                  >
+                    {preview.label}
+                    {preview.dpPercent > 0 ? ` (${preview.dpPercent}%)` : ''}
+                  </span>
+                  {preview.eligibleForSalesOrder ? (
+                    <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      Otomatis Masuk Sales Order
+                    </span>
+                  ) : (
+                    <span className="text-[11px] font-semibold text-amber-700">
+                      Tetap di Buat Penawaran
+                    </span>
+                  )}
+                </div>
+
+                <p className="text-[10px] text-slate-500 leading-relaxed">
+                  Aturan standar: <strong>DP ≥ 50%</strong> atau <strong>Lunas 100%</strong> otomatis masuk Sales Order. <strong>DP &lt; 50%</strong> atau <strong>Tanpa DP</strong> butuh <strong>ACC Finance &amp; Owner</strong> (Superadmin dapat langsung ACC &amp; pindahkan ke Sales Order).
+                </p>
+              </div>
+
+              <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={savingQuickStatus}
+                  onClick={() => setQuickStatusPo(null)}
+                  className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-100 cursor-pointer"
+                >
+                  Batal
+                </button>
+                {(isSuperAdmin || isOwner) && !preview.eligibleForSalesOrder && total > 0 && (
+                  <button
+                    type="button"
+                    disabled={savingQuickStatus}
+                    onClick={() => void handleSaveQuickStatus(true)}
+                    className="inline-flex items-center gap-1 px-3.5 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+                  >
+                    ACC &amp; Masuk SO
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={savingQuickStatus}
+                  onClick={() => void handleSaveQuickStatus(false)}
+                  className="px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-bold hover:bg-blue-700 disabled:opacity-50 cursor-pointer"
+                >
+                  {savingQuickStatus ? 'Menyimpan...' : 'Simpan Perubahan'}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }
