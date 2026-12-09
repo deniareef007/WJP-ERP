@@ -24,6 +24,8 @@ import {
   CustomerPo,
   DeliveryOrder,
   DeliveryStatus,
+  FilmAfdukStatus,
+  FinanceStatus,
   FinanceTransaction,
   InventoryMovement,
   MachineStatus,
@@ -34,6 +36,7 @@ import {
   MasterItemSnapshot,
   MasterMachine,
   MasterPartner,
+  MockupApprovalStatus,
   ModuleKey,
   MovementType,
   PoCategory,
@@ -52,7 +55,15 @@ import {
   UserProfile,
   UserRole,
 } from '../types/erp';
+import { computePenawaranStatus } from '../utils/penawaranStatus';
 import { computeAutoPoStatus, isSoLinkedPurchasingType } from '../utils/poStatus';
+import {
+  FILM_AFDUK_STATUS_META,
+  isMockupApprovedForConversion,
+  isRepeatOrPlainOrder,
+  resolveFilmAfdukStatus,
+  resolvePrimaryMockupImage,
+} from '../utils/praCetak';
 import {
   ALL_MODULE_KEYS,
   NON_SUPERADMIN_MODULE_KEYS,
@@ -263,6 +274,7 @@ interface ErpContextValue {
       id?: string;
       itemIndex?: number;
       itemId?: string;
+      imageKind?: 'sample' | 'mockup_final';
       fileName: string;
       dataUrl: string;
     }>
@@ -284,14 +296,45 @@ interface ErpContextValue {
         | 'returnedToPenawaran'
         | 'materialProcurementStatus'
         | 'customerMaterialReceived'
+        | 'designInkColors'
+        | 'designPrintPosition'
+        | 'designPrintAreaSize'
+        | 'designNotes'
+        | 'designRepeatOrPlain'
+        | 'mockupStatus'
+        | 'mockupApprovedAt'
+        | 'mockupApprovedBy'
+        | 'finalMockupSnapshot'
+        | 'convertedToSoAt'
+        | 'filmAfdukStatus'
+        | 'filmAfdukUpdatedAt'
+        | 'filmAfdukUpdatedBy'
+        | 'praCetakMockupUploaded'
+        | 'praCetakClientApproved'
+        | 'praCetakClientApprovedAt'
+        | 'praCetakClientApprovedBy'
+        | 'praCetakFilmReady'
+        | 'praCetakFilmReadyAt'
       >
     >
   ) => Promise<void>;
+  convertPenawaranToSalesOrder: (
+    poId: string,
+    overrides?: {
+      dpAmount?: number;
+      dpDate?: string;
+      financeApproved?: boolean;
+      ownerApproved?: boolean;
+    }
+  ) => Promise<boolean>;
   deleteCustomerPo: (poId: string) => Promise<void>;
 
   // Input Purchasing
   createPurchasingOrder: (
     payload: Omit<PurchasingOrder, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
+  ) => Promise<void>;
+  createPurchasingOrdersBatch: (
+    payloads: Array<Omit<PurchasingOrder, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>>
   ) => Promise<void>;
   updatePurchasingSubconStage: (purchId: string, nextStage: SubconStage) => Promise<void>;
   receivePurchasingOrder: (purchId: string) => Promise<void>;
@@ -346,6 +389,11 @@ interface ErpContextValue {
   updatePraCetakStage: (
     poId: string,
     stage: 'mockup_uploaded' | 'client_approved' | 'film_ready' | 'reset_revision',
+    notes?: string
+  ) => Promise<void>;
+  updateFilmAfdukStatus: (
+    target: { poId?: string; spkId?: string },
+    nextStatus: FilmAfdukStatus,
     notes?: string
   ) => Promise<void>;
 
@@ -905,7 +953,12 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
             id: data.id || d.id,
             poDate: data.poDate || '',
             poCategory: data.poCategory || 'Cetak Datar',
-            orderType: data.orderType === 'makloon_masuk' ? 'makloon_masuk' : 'regular',
+            orderType:
+              data.orderType === 'makloon_masuk'
+                ? 'makloon_masuk'
+                : data.orderType === 'offset_printing'
+                ? 'offset_printing'
+                : 'regular',
             requiresPurchasing:
               data.orderType === 'makloon_masuk' ? false : data.requiresPurchasing !== false,
             dpAmount: typeof data.dpAmount === 'number' ? data.dpAmount : 0,
@@ -2421,6 +2474,7 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
         id?: string;
         itemIndex?: number;
         itemId?: string;
+        imageKind?: 'sample' | 'mockup_final';
         fileName: string;
         dataUrl: string;
       }>
@@ -2496,8 +2550,67 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
         .filter(Boolean)
         .join(', ');
       const orderType: PoOrderType =
-        payload.orderType === 'makloon_masuk' ? 'makloon_masuk' : 'regular';
+        payload.orderType === 'makloon_masuk'
+          ? 'makloon_masuk'
+          : payload.orderType === 'offset_printing'
+          ? 'offset_printing'
+          : 'regular';
       const requiresPurchasing = orderType !== 'makloon_masuk';
+      const existingPo = existingId ? posById[existingId] : undefined;
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const actorName = clampText(
+        profile?.displayName || user.displayName || user.email || 'Admin WinataERP',
+        120
+      );
+      const cleanDesignInkColors = clampText(payload.designInkColors || '', 160);
+      const cleanDesignPrintPosition = clampText(payload.designPrintPosition || '', 160);
+      const cleanDesignPrintAreaSize = clampText(payload.designPrintAreaSize || '', 120);
+      const cleanDesignNotes = clampText(payload.designNotes || '', 240);
+      const designRepeatOrPlain = Boolean(payload.designRepeatOrPlain);
+      const mockupStatus: MockupApprovalStatus =
+        payload.mockupStatus === 'acc_final' ? 'acc_final' : 'draft_revision';
+      const drafts = designDrafts ?? [];
+      const explicitMockupDraft =
+        drafts.find((d) => d.imageKind === 'mockup_final' && d.dataUrl) ||
+        drafts.find((d) => Boolean(d.dataUrl));
+      const existingImgs = existingId
+        ? poDesignImages.filter((img) => img.poId === existingId)
+        : [];
+      const primaryMockup = explicitMockupDraft
+        ? { fileName: explicitMockupDraft.fileName, dataUrl: explicitMockupDraft.dataUrl }
+        : resolvePrimaryMockupImage(existingPo, existingImgs);
+      const hasAnyMockupImage = Boolean(primaryMockup?.dataUrl);
+      const isAccFinal = mockupStatus === 'acc_final';
+      const evaluatedStatus = computePenawaranStatus({
+        totalAmount,
+        dpAmount,
+        financeApproved: Boolean(payload.financeApproved),
+        ownerApproved: Boolean(payload.ownerApproved),
+        returnedToPenawaran: Boolean(payload.returnedToPenawaran),
+        mockupStatus,
+        designRepeatOrPlain,
+        poCategory,
+        status: payload.status,
+      });
+      const resolvedPoStatus: PoStatus =
+        evaluatedStatus.eligibleForSalesOrder && payload.status === 'draft'
+          ? 'confirmed'
+          : payload.status;
+      const resolvedFilmAfdukStatus: FilmAfdukStatus =
+        payload.filmAfdukStatus ||
+        existingPo?.filmAfdukStatus ||
+        (existingPo?.praCetakFilmReady ? 'film_ready' : 'waiting_film');
+      const finalMockupSnapshot =
+        evaluatedStatus.eligibleForSalesOrder || isAccFinal
+          ? primaryMockup
+            ? {
+                fileName: clampText(primaryMockup.fileName || 'mockup-final.jpg', 140),
+                dataUrl: primaryMockup.dataUrl,
+                capturedAt: existingPo?.finalMockupSnapshot?.capturedAt || todayIso,
+              }
+            : existingPo?.finalMockupSnapshot || null
+          : existingPo?.finalMockupSnapshot || null;
+
       const cleanFields = {
         poNumber,
         orderType,
@@ -2518,18 +2631,45 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
         paymentStatus,
         poDate: clampText(payload.poDate, 20),
         dueDate: clampText(payload.dueDate, 20),
-        designNotes: clampText(payload.designNotes || '', 240),
-        status: payload.status,
+        designNotes: cleanDesignNotes,
+        designInkColors: cleanDesignInkColors,
+        designPrintPosition: cleanDesignPrintPosition,
+        designPrintAreaSize: cleanDesignPrintAreaSize,
+        designRepeatOrPlain,
+        mockupStatus,
+        mockupApprovedAt: isAccFinal
+          ? payload.mockupApprovedAt || existingPo?.mockupApprovedAt || todayIso
+          : '',
+        mockupApprovedBy: isAccFinal
+          ? payload.mockupApprovedBy || existingPo?.mockupApprovedBy || actorName
+          : '',
+        finalMockupSnapshot,
+        convertedToSoAt: evaluatedStatus.eligibleForSalesOrder
+          ? existingPo?.convertedToSoAt || todayIso
+          : existingPo?.convertedToSoAt || '',
+        filmAfdukStatus: resolvedFilmAfdukStatus,
+        praCetakMockupUploaded: hasAnyMockupImage || designRepeatOrPlain,
+        praCetakMockupUploadedAt:
+          hasAnyMockupImage || designRepeatOrPlain
+            ? existingPo?.praCetakMockupUploadedAt || todayIso
+            : '',
+        praCetakClientApproved: isAccFinal || designRepeatOrPlain,
+        praCetakClientApprovedAt:
+          isAccFinal || designRepeatOrPlain
+            ? existingPo?.praCetakClientApprovedAt || todayIso
+            : '',
+        praCetakClientApprovedBy:
+          isAccFinal || designRepeatOrPlain
+            ? existingPo?.praCetakClientApprovedBy || actorName
+            : '',
+        praCetakFilmReady: resolvedFilmAfdukStatus === 'film_ready',
+        status: resolvedPoStatus,
         financeApproved: Boolean(payload.financeApproved),
         ownerApproved: Boolean(payload.ownerApproved),
         returnedToPenawaran: Boolean(payload.returnedToPenawaran),
       };
       try {
-        const existingImgs = existingId
-          ? poDesignImages.filter((img) => img.poId === existingId)
-          : [];
         const existingImgById = new Map(existingImgs.map((img) => [img.id, img]));
-        const drafts = designDrafts ?? [];
         const unchangedKeptIds = new Set(
           drafts
             .filter((d) => {
@@ -2538,7 +2678,8 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
               if (!prev) return false;
               return (
                 (prev.itemIndex ?? null) === (typeof d.itemIndex === 'number' ? d.itemIndex : null) &&
-                (prev.itemId || '') === (d.itemId || '')
+                (prev.itemId || '') === (d.itemId || '') &&
+                (prev.imageKind || 'sample') === (d.imageKind || 'sample')
               );
             })
             .map((d) => d.id as string)
@@ -2555,6 +2696,24 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
 
         if (existingId) {
           primaryBatch.update(docRef, { ...cleanFields, updatedAt: now });
+          // Sinkronkan spesifikasi desain & mockup final ke SPK terhubung jika ada
+          const linkedSpks = orders.filter((o) => o.poId === existingId);
+          linkedSpks.forEach((spk) => {
+            primaryBatch.update(doc(db, 'productionOrders', spk.id), {
+              designInkColors: cleanDesignInkColors,
+              designPrintPosition: cleanDesignPrintPosition,
+              designPrintAreaSize: cleanDesignPrintAreaSize,
+              designNotes: cleanDesignNotes,
+              designRepeatOrPlain,
+              ...(finalMockupSnapshot?.dataUrl
+                ? {
+                    mockupImageDataUrl: finalMockupSnapshot.dataUrl,
+                    mockupImageFileName: finalMockupSnapshot.fileName,
+                  }
+                : {}),
+              updatedAt: now,
+            });
+          });
         } else {
           primaryBatch.set(docRef, {
             id,
@@ -2580,6 +2739,7 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
               ? { itemIndex: draft.itemIndex }
               : {}),
             ...(draft.itemId ? { itemId: draft.itemId } : {}),
+            ...(draft.imageKind ? { imageKind: draft.imageKind } : {}),
             fileName: clampText(draft.fileName || `design-${idx + 1}.jpg`, 140),
             dataUrl: draft.dataUrl,
             createdAt: now,
@@ -2602,6 +2762,7 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
                 ? { itemIndex: draft.itemIndex }
                 : {}),
               ...(draft.itemId ? { itemId: draft.itemId } : {}),
+              ...(draft.imageKind ? { imageKind: draft.imageKind } : {}),
               fileName: clampText(draft.fileName || `design-${i + idx + 1}.jpg`, 140),
               dataUrl: draft.dataUrl,
               createdAt: extraNow,
@@ -2626,7 +2787,7 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
         );
       }
     },
-    [user, poDesignImages, pushToast]
+    [user, profile, posById, poDesignImages, orders, pushToast]
   );
 
   const updatePoStatus = useCallback(
@@ -2661,16 +2822,40 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
           | 'returnedToPenawaran'
           | 'materialProcurementStatus'
           | 'customerMaterialReceived'
+          | 'designInkColors'
+          | 'designPrintPosition'
+          | 'designPrintAreaSize'
+          | 'designNotes'
+          | 'designRepeatOrPlain'
+          | 'mockupStatus'
+          | 'mockupApprovedAt'
+          | 'mockupApprovedBy'
+          | 'finalMockupSnapshot'
+          | 'convertedToSoAt'
+          | 'filmAfdukStatus'
+          | 'filmAfdukUpdatedAt'
+          | 'filmAfdukUpdatedBy'
+          | 'praCetakMockupUploaded'
+          | 'praCetakClientApproved'
+          | 'praCetakClientApprovedAt'
+          | 'praCetakClientApprovedBy'
+          | 'praCetakFilmReady'
+          | 'praCetakFilmReadyAt'
         >
       >
     ) => {
       try {
+        const existing = posById[poId];
+        const todayIso = new Date().toISOString().slice(0, 10);
+        const actorName = clampText(
+          profile?.displayName || user?.displayName || user?.email || 'Admin WinataERP',
+          120
+        );
         const cleanPatch: Record<string, unknown> = { ...patch };
         if (typeof patch.dpAmount === 'number') {
           const safeDp = clampNonNegativeNumber(patch.dpAmount);
           cleanPatch.dpAmount = safeDp;
           if (!patch.paymentStatus) {
-            const existing = posById[poId];
             const total = Number(existing?.totalAmount) || 0;
             cleanPatch.paymentStatus =
               total > 0 && safeDp >= total
@@ -2682,6 +2867,79 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
         }
         if (typeof patch.dpDate === 'string') {
           cleanPatch.dpDate = clampText(patch.dpDate, 20);
+        }
+        if (typeof patch.designInkColors === 'string') {
+          cleanPatch.designInkColors = clampText(patch.designInkColors, 160);
+        }
+        if (typeof patch.designPrintPosition === 'string') {
+          cleanPatch.designPrintPosition = clampText(patch.designPrintPosition, 160);
+        }
+        if (typeof patch.designPrintAreaSize === 'string') {
+          cleanPatch.designPrintAreaSize = clampText(patch.designPrintAreaSize, 120);
+        }
+        if (typeof patch.designNotes === 'string') {
+          cleanPatch.designNotes = clampText(patch.designNotes, 240);
+        }
+        if (patch.mockupStatus === 'acc_final') {
+          cleanPatch.mockupApprovedAt = patch.mockupApprovedAt || existing?.mockupApprovedAt || todayIso;
+          cleanPatch.mockupApprovedBy = patch.mockupApprovedBy || existing?.mockupApprovedBy || actorName;
+          cleanPatch.praCetakClientApproved = true;
+          cleanPatch.praCetakClientApprovedAt = existing?.praCetakClientApprovedAt || todayIso;
+          cleanPatch.praCetakClientApprovedBy = existing?.praCetakClientApprovedBy || actorName;
+          cleanPatch.praCetakMockupUploaded = true;
+          const imgs = designImagesByPoId[poId] || [];
+          const primaryImg = resolvePrimaryMockupImage(existing, imgs);
+          if (primaryImg && !patch.finalMockupSnapshot) {
+            cleanPatch.finalMockupSnapshot = {
+              fileName: clampText(primaryImg.fileName, 140),
+              dataUrl: primaryImg.dataUrl,
+              capturedAt: todayIso,
+            };
+          }
+        } else if (patch.mockupStatus === 'draft_revision') {
+          cleanPatch.mockupApprovedAt = '';
+          cleanPatch.mockupApprovedBy = '';
+          cleanPatch.praCetakClientApproved = Boolean(patch.designRepeatOrPlain ?? existing?.designRepeatOrPlain);
+        }
+        if (patch.designRepeatOrPlain === true) {
+          cleanPatch.praCetakMockupUploaded = true;
+          cleanPatch.praCetakClientApproved = true;
+          cleanPatch.praCetakClientApprovedAt = existing?.praCetakClientApprovedAt || todayIso;
+          cleanPatch.praCetakClientApprovedBy = existing?.praCetakClientApprovedBy || actorName;
+        }
+        if (existing) {
+          const merged = { ...existing, ...cleanPatch } as CustomerPo;
+          const nextEval = computePenawaranStatus(merged);
+          if (nextEval.eligibleForSalesOrder) {
+            if (!existing.filmAfdukStatus && !cleanPatch.filmAfdukStatus) {
+              cleanPatch.filmAfdukStatus = existing.praCetakFilmReady ? 'film_ready' : 'waiting_film';
+            }
+            if (!existing.convertedToSoAt && !cleanPatch.convertedToSoAt) {
+              cleanPatch.convertedToSoAt = todayIso;
+            }
+            if (!merged.finalMockupSnapshot) {
+              const primaryImg = resolvePrimaryMockupImage(existing, designImagesByPoId[poId] || []);
+              if (primaryImg) {
+                cleanPatch.finalMockupSnapshot = {
+                  fileName: clampText(primaryImg.fileName, 140),
+                  dataUrl: primaryImg.dataUrl,
+                  capturedAt: todayIso,
+                };
+              }
+            }
+            const recomputedMerged = { ...merged, ...cleanPatch } as CustomerPo;
+            const autoStatus = computeAutoPoStatus(
+              recomputedMerged,
+              deliveryOrders,
+              transactions,
+              purchasingOrders,
+              orders
+            );
+            cleanPatch.status = autoStatus.mappedPoStatus;
+            if (autoStatus.isPaidInFull) {
+              cleanPatch.paymentStatus = 'Lunas';
+            }
+          }
         }
 
         await updateDoc(doc(db, 'customerPos', poId), {
@@ -2696,7 +2954,155 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
         handleFirestoreError(error, OperationType.UPDATE, `customerPos/${poId}`);
       }
     },
-    [posById, pushToast]
+    [posById, profile, user, designImagesByPoId, deliveryOrders, transactions, purchasingOrders, orders, pushToast]
+  );
+
+  const convertPenawaranToSalesOrder = useCallback(
+    async (
+      poId: string,
+      overrides?: {
+        dpAmount?: number;
+        dpDate?: string;
+        financeApproved?: boolean;
+        ownerApproved?: boolean;
+      }
+    ): Promise<boolean> => {
+      if (!user) return false;
+      const po = posById[poId];
+      if (!po) return false;
+
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const actorName = clampText(
+        profile?.displayName || user.displayName || user.email || 'Admin WinataERP',
+        120
+      );
+      const nextDp =
+        typeof overrides?.dpAmount === 'number'
+          ? clampNonNegativeNumber(overrides.dpAmount)
+          : Math.max(0, Number(po.dpAmount) || 0);
+      const nextFinance =
+        typeof overrides?.financeApproved === 'boolean'
+          ? overrides.financeApproved
+          : Boolean(po.financeApproved);
+      const nextOwner =
+        typeof overrides?.ownerApproved === 'boolean'
+          ? overrides.ownerApproved
+          : Boolean(po.ownerApproved);
+
+      const statusEval = computePenawaranStatus({
+        ...po,
+        dpAmount: nextDp,
+        financeApproved: nextFinance,
+        ownerApproved: nextOwner,
+        returnedToPenawaran: false,
+      });
+
+      // 1. Validasi aturan Pembayaran DP yang sudah ada
+      if (!statusEval.dpEligibleForSalesOrder) {
+        const dpReason =
+          nextDp <= 0
+            ? 'Nominal DP belum masuk (0%). Input DP minimal 50% / Lunas, atau lengkapi ACC Finance & Owner.'
+            : statusEval.needsApproval && !statusEval.isFullyApproved
+            ? `DP ${statusEval.dpPercent}% (< 50%) membutuhkan persetujuan Finance & Owner terlebih dahulu.`
+            : 'Total nilai penawaran harus lebih dari Rp0.';
+        pushToast({
+          title: 'Konversi SO Ditolak — Pembayaran DP Belum Valid',
+          description: dpReason,
+          variant: 'warning',
+        });
+        return false;
+      }
+
+      // 2. Validasi Tahap 1 Pra-Cetak: Status Mockup harus "ACC Mockup Final" (kecuali Repeat Order / Produk Polos)
+      const repeatOrPlain = isRepeatOrPlainOrder(po);
+      const mockupOk = isMockupApprovedForConversion(po);
+      if (!mockupOk) {
+        pushToast({
+          title: 'Konversi SO Ditolak — Mockup Belum ACC Final',
+          description:
+            'Ubah Status Mockup ke "ACC Mockup Final" atau centang "Repeat Order (Desain Lama) / Produk Polos" sebelum konversi ke Sales Order.',
+          variant: 'warning',
+        });
+        return false;
+      }
+
+      const imgs = designImagesByPoId[po.id] || [];
+      const primaryImg = resolvePrimaryMockupImage(po, imgs);
+      const snapshot = primaryImg
+        ? {
+            fileName: clampText(primaryImg.fileName || 'mockup-final.jpg', 140),
+            dataUrl: primaryImg.dataUrl,
+            capturedAt: todayIso,
+          }
+        : po.finalMockupSnapshot || null;
+
+      const total = Math.max(0, Number(po.totalAmount) || 0);
+      const nextPayStatus: PoPaymentStatus =
+        total > 0 && nextDp >= total ? 'Lunas' : nextDp > 0 ? 'DP Masuk' : 'Belum Bayar';
+      const nextFilmStatus: FilmAfdukStatus = resolveFilmAfdukStatus(po);
+
+      try {
+        const now = serverTimestamp();
+        const batch = writeBatch(db);
+        batch.update(doc(db, 'customerPos', po.id), {
+          dpAmount: nextDp,
+          dpDate: nextDp > 0 ? clampText(overrides?.dpDate || po.dpDate || todayIso, 20) : '',
+          paymentStatus: nextPayStatus,
+          financeApproved: nextFinance,
+          ownerApproved: nextOwner,
+          returnedToPenawaran: false,
+          status:
+            nextFilmStatus === 'film_ready'
+              ? 'in_production'
+              : po.status === 'draft'
+              ? 'confirmed'
+              : po.status,
+          convertedToSoAt: po.convertedToSoAt || todayIso,
+          finalMockupSnapshot: snapshot,
+          filmAfdukStatus: nextFilmStatus,
+          filmAfdukUpdatedAt: po.filmAfdukUpdatedAt || todayIso,
+          filmAfdukUpdatedBy: po.filmAfdukUpdatedBy || actorName,
+          praCetakMockupUploaded: Boolean(snapshot?.dataUrl) || repeatOrPlain,
+          praCetakClientApproved: true,
+          praCetakClientApprovedAt: po.praCetakClientApprovedAt || po.mockupApprovedAt || todayIso,
+          praCetakClientApprovedBy: po.praCetakClientApprovedBy || po.mockupApprovedBy || actorName,
+          praCetakFilmReady: nextFilmStatus === 'film_ready',
+          updatedAt: now,
+        });
+
+        // Salin otomatis Mockup Final & Spesifikasi Desain ke SPK yang sudah terhubung (jika ada)
+        const linkedSpks = orders.filter((o) => o.poId === po.id);
+        linkedSpks.forEach((spk) => {
+          batch.update(doc(db, 'productionOrders', spk.id), {
+            designInkColors: po.designInkColors || '',
+            designPrintPosition: po.designPrintPosition || '',
+            designPrintAreaSize: po.designPrintAreaSize || '',
+            designNotes: po.designNotes || '',
+            designRepeatOrPlain: repeatOrPlain,
+            filmAfdukStatus: nextFilmStatus,
+            ...(snapshot?.dataUrl
+              ? {
+                  mockupImageDataUrl: snapshot.dataUrl,
+                  mockupImageFileName: snapshot.fileName,
+                }
+              : {}),
+            updatedAt: now,
+          });
+        });
+
+        await batch.commit();
+        pushToast({
+          title: 'Berhasil Konversi ke Sales Order',
+          description: `${po.poNumber} aktif di Sales Order.`,
+          variant: 'success',
+        });
+        return true;
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, `customerPos/${po.id}/convertToSo`);
+        return false;
+      }
+    },
+    [user, profile, posById, designImagesByPoId, orders, pushToast]
   );
 
   const deleteCustomerPo = useCallback(
@@ -2775,9 +3181,11 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
         purchaseType,
         poId: linkedPo ? linkedPo.id : '',
         poNumber: linkedPo ? linkedPo.poNumber : '',
+        ...(payload.poItemIndex !== undefined ? { poItemIndex: payload.poItemIndex } : {}),
         ...(subconStage ? { subconStage } : {}),
         supplierId: payload.supplierId,
         itemId: payload.itemId,
+        ...(payload.itemName ? { itemName: clampText(payload.itemName, 160) } : {}),
         qty,
         unitCost,
         totalAmount,
@@ -2792,6 +3200,7 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
         const nextHpp = clampNonNegativeNumber((linkedPo.hppAccumulated || 0) + totalAmount);
         batch.update(doc(db, 'customerPos', linkedPo.id), {
           hppAccumulated: nextHpp,
+          materialProcurementStatus: 'pending',
           updatedAt: now,
         });
       }
@@ -2820,6 +3229,122 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
     [user, posById, pushToast]
   );
 
+  const createPurchasingOrdersBatch = useCallback(
+    async (
+      payloads: Array<Omit<PurchasingOrder, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>>
+    ) => {
+      if (!user || payloads.length === 0) return;
+
+      const validTypes = new Set<PurchasingType>([
+        'job_order',
+        'makloon_jasa_subkon',
+        'makloon_terima_jadi',
+        'general_stock',
+      ]);
+
+      const batch = writeBatch(db);
+      const now = serverTimestamp();
+      const hppAdditionsByPo: Record<string, number> = {};
+      let createdCount = 0;
+
+      for (const payload of payloads) {
+        const purchNumber = sanitizeUpperCode(payload.purchNumber, 50).replace(/_/g, '-');
+        const qty = Math.max(1, clampNonNegativeNumber(payload.qty));
+        const unitCost = clampNonNegativeNumber(payload.unitCost);
+        const totalAmount = qty * unitCost;
+        const purchaseType: PurchasingType =
+          payload.purchaseType && validTypes.has(payload.purchaseType)
+            ? payload.purchaseType
+            : 'job_order';
+        const needsSoLink = isSoLinkedPurchasingType(purchaseType);
+        const linkedPo = needsSoLink && payload.poId ? posById[payload.poId] : undefined;
+
+        if (
+          purchNumber.length < 3 ||
+          !payload.supplierId ||
+          (!payload.itemId && !payload.itemName)
+        ) {
+          pushToast({
+            title: 'Data Item Purchasing Belum Lengkap',
+            description: 'Pastikan supplier dan nama barang pada setiap item terpilih sudah diisi.',
+            variant: 'warning',
+          });
+          return;
+        }
+        if (needsSoLink && !linkedPo) {
+          pushToast({
+            title: 'Nomor SO / PO Konsumen Wajib Dipilih',
+            description: 'Pilih Nomor SO aktif terlebih dahulu.',
+            variant: 'warning',
+          });
+          return;
+        }
+
+        const subconStage: SubconStage | undefined =
+          purchaseType === 'makloon_jasa_subkon'
+            ? payload.subconStage === 'sent_to_vendor'
+              ? 'sent_to_vendor'
+              : 'pending_dispatch'
+            : undefined;
+
+        const id = generateDocId('pur');
+        batch.set(doc(db, 'purchasingOrders', id), {
+          id,
+          ownerId: user.uid,
+          purchNumber,
+          purchaseType,
+          poId: linkedPo ? linkedPo.id : '',
+          poNumber: linkedPo ? linkedPo.poNumber : '',
+          ...(payload.poItemIndex !== undefined ? { poItemIndex: payload.poItemIndex } : {}),
+          ...(subconStage ? { subconStage } : {}),
+          supplierId: payload.supplierId,
+          itemId: payload.itemId || '',
+          ...(payload.itemName ? { itemName: clampText(payload.itemName, 160) } : {}),
+          qty,
+          unitCost,
+          totalAmount,
+          orderDate: clampText(payload.orderDate, 20),
+          status: 'ordered',
+          notes: clampText(payload.notes || '', 240),
+          createdAt: now,
+          updatedAt: now,
+        });
+
+        if (linkedPo) {
+          hppAdditionsByPo[linkedPo.id] = (hppAdditionsByPo[linkedPo.id] || 0) + totalAmount;
+        }
+        createdCount += 1;
+      }
+
+      Object.entries(hppAdditionsByPo).forEach(([poId, addedHpp]) => {
+        const linkedPo = posById[poId];
+        if (!linkedPo) return;
+        const nextHpp = clampNonNegativeNumber((linkedPo.hppAccumulated || 0) + addedHpp);
+        batch.update(doc(db, 'customerPos', poId), {
+          hppAccumulated: nextHpp,
+          materialProcurementStatus: 'pending',
+          updatedAt: now,
+        });
+      });
+
+      try {
+        await batch.commit();
+        const totalBatchAmount = Object.values(hppAdditionsByPo).reduce((s, v) => s + v, 0);
+        pushToast({
+          title: `${createdCount} Item Purchasing Disimpan`,
+          description:
+            totalBatchAmount > 0
+              ? `Belanja per item SO dicatat (Total HPP +${totalBatchAmount.toLocaleString('id-ID')}).`
+              : `${createdCount} item belanja berhasil disimpan.`,
+          variant: 'success',
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, 'purchasingOrders/batch');
+      }
+    },
+    [user, posById, pushToast]
+  );
+
   const updatePurchasingSubconStage = useCallback(
     async (purchId: string, nextStage: SubconStage) => {
       if (!user) return;
@@ -2838,11 +3363,15 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
 
       const linkedPo = pur.poId ? posById[pur.poId] : undefined;
       if (willComplete && linkedPo) {
-        const linkedTotalHpp = purchasingOrders
-          .filter((p) => isSoLinkedPurchasingType(p.purchaseType) && p.poId === linkedPo.id)
-          .reduce((s, p) => s + (Number(p.totalAmount) || 0), 0);
+        const linkedOrders = purchasingOrders.filter(
+          (p) => isSoLinkedPurchasingType(p.purchaseType) && p.poId === linkedPo.id
+        );
+        const linkedTotalHpp = linkedOrders.reduce((s, p) => s + (Number(p.totalAmount) || 0), 0);
+        const allReceived = linkedOrders.every((p) =>
+          p.id === pur.id ? true : p.status === 'received'
+        );
         batch.update(doc(db, 'customerPos', linkedPo.id), {
-          materialProcurementStatus: 'ready',
+          materialProcurementStatus: allReceived ? 'ready' : 'pending',
           hppAccumulated: Math.max(linkedPo.hppAccumulated || 0, linkedTotalHpp),
           updatedAt: now,
         });
@@ -2869,8 +3398,9 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
       if (!user) return;
       const pur = purchasingOrders.find((p) => p.id === purchId);
       if (!pur || pur.status === 'received') return;
-      const item = itemsById[pur.itemId];
-      if (!item) return;
+      const item = pur.itemId ? itemsById[pur.itemId] : undefined;
+      const isSoLinked = isSoLinkedPurchasingType(pur.purchaseType) && Boolean(pur.poId);
+      if (!isSoLinked && !item) return;
 
       const batch = writeBatch(db);
       const now = serverTimestamp();
@@ -2883,19 +3413,22 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
         updatedAt: now,
       });
 
-      const isSoLinked = isSoLinkedPurchasingType(pur.purchaseType) && Boolean(pur.poId);
       const linkedPo = isSoLinked && pur.poId ? posById[pur.poId] : undefined;
 
       if (isSoLinked && linkedPo) {
-        const linkedTotalHpp = purchasingOrders
-          .filter((p) => isSoLinkedPurchasingType(p.purchaseType) && p.poId === linkedPo.id)
-          .reduce((s, p) => s + (Number(p.totalAmount) || 0), 0);
+        const linkedOrders = purchasingOrders.filter(
+          (p) => isSoLinkedPurchasingType(p.purchaseType) && p.poId === linkedPo.id
+        );
+        const linkedTotalHpp = linkedOrders.reduce((s, p) => s + (Number(p.totalAmount) || 0), 0);
+        const allReceived = linkedOrders.every((p) =>
+          p.id === pur.id ? true : p.status === 'received'
+        );
         batch.update(doc(db, 'customerPos', linkedPo.id), {
-          materialProcurementStatus: 'ready',
+          materialProcurementStatus: allReceived ? 'ready' : 'pending',
           hppAccumulated: Math.max(linkedPo.hppAccumulated || 0, linkedTotalHpp),
           updatedAt: now,
         });
-      } else {
+      } else if (item) {
         const nextStock = Number((item.currentStock + pur.qty).toFixed(2));
         const movId = generateDocId('mov_pur');
         batch.update(doc(db, 'masterItems', item.id), {
@@ -2914,6 +3447,7 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
         });
       }
 
+      const displayItemName = item?.name || pur.itemName || pur.itemId;
       try {
         await batch.commit();
         pushToast({
@@ -2923,12 +3457,12 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
               : pur.purchaseType === 'makloon_terima_jadi'
               ? 'Barang Makloon Terima Jadi Diterima'
               : isSoLinked && linkedPo
-              ? 'Bahan Baku Job-Order Diterima'
+              ? 'Bahan Baku Item SO Diterima'
               : 'Barang Diterima ke Gudang',
           description:
             isSoLinked && linkedPo
-              ? `Status pengadaan ${linkedPo.poNumber} diperbarui menjadi Siap / Tiba.`
-              : `+${pur.qty} ${item.unit} ${item.name} otomatis ditambahkan ke saldo stok umum Inventory.`,
+              ? `${displayItemName} (${linkedPo.poNumber}) ditandai tiba.`
+              : `+${pur.qty} ${item?.unit || 'unit'} ${displayItemName} otomatis ditambahkan ke saldo stok umum Inventory.`,
           variant: 'success',
         });
       } catch (error) {
@@ -2954,10 +3488,11 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
               p.poId === target.poId
           );
           const nextHpp = remainingForPo.reduce((s, p) => s + (Number(p.totalAmount) || 0), 0);
-          const anyReceived = remainingForPo.some((p) => p.status === 'received');
+          const allReceived =
+            remainingForPo.length > 0 && remainingForPo.every((p) => p.status === 'received');
           batch.update(doc(db, 'customerPos', target.poId), {
             hppAccumulated: clampNonNegativeNumber(nextHpp),
-            materialProcurementStatus: anyReceived ? 'ready' : 'pending',
+            materialProcurementStatus: allReceived ? 'ready' : 'pending',
             updatedAt: serverTimestamp(),
           });
         }
@@ -3064,11 +3599,35 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
           createdAt: now,
         });
 
+        let shipStatusNote = '';
+        if (doItem.poId && posById[doItem.poId]) {
+          const linkedPo = posById[doItem.poId];
+          const simulatedDos = deliveryOrders.map((d) =>
+            d.id === doId ? { ...d, status: 'shipped' as DeliveryStatus } : d
+          );
+          const autoStatus = computeAutoPoStatus(
+            linkedPo,
+            simulatedDos,
+            transactions,
+            purchasingOrders,
+            orders
+          );
+          batch.update(doc(db, 'customerPos', linkedPo.id), {
+            status: autoStatus.mappedPoStatus,
+            updatedAt: now,
+          });
+          if (autoStatus.mappedPoStatus === 'completed') {
+            shipStatusNote = ` DP 100% — Status SO ${linkedPo.poNumber} otomatis Completed!`;
+          } else if (autoStatus.mappedPoStatus === 'shipped') {
+            shipStatusNote = ` Status SO ${linkedPo.poNumber} otomatis Shipped.`;
+          }
+        }
+
         try {
           await batch.commit();
           pushToast({
             title: `DO ${doItem.doNumber} Dalam Pengiriman`,
-            description: `Stok ${item.name} otomatis berkurang ${doItem.qty} ${item.unit}.`,
+            description: `Stok ${item.name} otomatis berkurang ${doItem.qty} ${item.unit}.${shipStatusNote}`,
             variant: 'success',
           });
         } catch (error) {
@@ -3098,19 +3657,15 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
             linkedPo,
             simulatedDos,
             transactions,
-            purchasingOrders
+            purchasingOrders,
+            orders
           );
-          if (autoStatus.code === 'close') {
-            batch.update(doc(db, 'customerPos', linkedPo.id), {
-              status: 'completed',
-              updatedAt: now,
-            });
+          batch.update(doc(db, 'customerPos', linkedPo.id), {
+            status: autoStatus.mappedPoStatus,
+            updatedAt: now,
+          });
+          if (autoStatus.mappedPoStatus === 'completed') {
             autoClosedPoNumber = linkedPo.poNumber;
-          } else if (autoStatus.deliveredQty > 0 && linkedPo.status !== 'completed') {
-            batch.update(doc(db, 'customerPos', linkedPo.id), {
-              status: 'shipped',
-              updatedAt: now,
-            });
           }
         }
 
@@ -3119,8 +3674,8 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
           pushToast({
             title: `DO ${doItem.doNumber} Terkirim`,
             description: autoClosedPoNumber
-              ? `Pembayaran lunas & terkirim 100% — Status PO ${autoClosedPoNumber} otomatis CLOSE.`
-              : 'Status pengiriman berhasil diperbarui menjadi Terkirim.',
+              ? `Pembayaran lunas & terkirim — Status SO ${autoClosedPoNumber} otomatis Completed.`
+              : 'Status pengiriman diperbarui & SO berstatus Shipped (menunggu pelunasan).',
             variant: 'success',
           });
         } catch (error) {
@@ -3139,7 +3694,7 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
         handleFirestoreError(error, OperationType.UPDATE, `deliveryOrders/${doId}`);
       }
     },
-    [user, deliveryOrders, itemsById, partnersById, posById, transactions, purchasingOrders, pushToast]
+    [user, deliveryOrders, itemsById, partnersById, posById, transactions, purchasingOrders, orders, pushToast]
   );
 
   const confirmDeliveryWithProof = useCallback(
@@ -3201,19 +3756,15 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
           linkedPo,
           simulatedDos,
           transactions,
-          purchasingOrders
+          purchasingOrders,
+          orders
         );
-        if (autoStatus.code === 'close') {
-          batch.update(doc(db, 'customerPos', linkedPo.id), {
-            status: 'completed',
-            updatedAt: now,
-          });
+        batch.update(doc(db, 'customerPos', linkedPo.id), {
+          status: autoStatus.mappedPoStatus,
+          updatedAt: now,
+        });
+        if (autoStatus.mappedPoStatus === 'completed') {
           autoClosedPoNumber = linkedPo.poNumber;
-        } else if (autoStatus.deliveredQty > 0 && linkedPo.status !== 'completed') {
-          batch.update(doc(db, 'customerPos', linkedPo.id), {
-            status: 'shipped',
-            updatedAt: now,
-          });
         }
       }
 
@@ -3222,15 +3773,15 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
         pushToast({
           title: `DO ${doItem.doNumber} Terkirim`,
           description: autoClosedPoNumber
-            ? `Diterima oleh ${cleanRecipient}. Status PO ${autoClosedPoNumber} otomatis CLOSE (Lunas & 100% Terkirim).`
-            : `Diterima oleh ${cleanRecipient}. Bukti terima tersimpan di Cloud.`,
+            ? `Diterima oleh ${cleanRecipient}. Status SO ${autoClosedPoNumber} otomatis Completed.`
+            : `Diterima oleh ${cleanRecipient}. Status SO Shipped — menunggu pelunasan sisa tagihan.`,
           variant: 'success',
         });
       } catch (error) {
         handleFirestoreError(error, OperationType.WRITE, `deliveryOrders/${doId}/confirmProof`);
       }
     },
-    [user, deliveryOrders, posById, transactions, purchasingOrders, pushToast]
+    [user, deliveryOrders, posById, transactions, purchasingOrders, orders, pushToast]
   );
 
   const deleteDeliveryOrder = useCallback(
@@ -3495,31 +4046,85 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
         patch.praCetakClientApproved = true;
         patch.praCetakClientApprovedAt = todayIso;
         patch.praCetakClientApprovedBy = actorName;
+        patch.mockupStatus = 'acc_final';
+        patch.mockupApprovedAt = todayIso;
+        patch.mockupApprovedBy = actorName;
+        const primaryImg = resolvePrimaryMockupImage(po, designImagesByPoId[po.id] || []);
+        if (primaryImg) {
+          patch.finalMockupSnapshot = {
+            fileName: clampText(primaryImg.fileName, 140),
+            dataUrl: primaryImg.dataUrl,
+            capturedAt: todayIso,
+          };
+        }
       } else if (stage === 'film_ready') {
         patch.praCetakMockupUploaded = true;
         patch.praCetakMockupUploadedAt = po.praCetakMockupUploadedAt || todayIso;
         patch.praCetakClientApproved = true;
         patch.praCetakClientApprovedAt = po.praCetakClientApprovedAt || todayIso;
         patch.praCetakClientApprovedBy = po.praCetakClientApprovedBy || actorName;
+        patch.mockupStatus = 'acc_final';
+        patch.mockupApprovedAt = po.mockupApprovedAt || todayIso;
+        patch.mockupApprovedBy = po.mockupApprovedBy || actorName;
         patch.praCetakFilmReady = true;
         patch.praCetakFilmReadyAt = todayIso;
+        patch.filmAfdukStatus = 'film_ready';
+        patch.filmAfdukUpdatedAt = todayIso;
+        patch.filmAfdukUpdatedBy = actorName;
       } else if (stage === 'reset_revision') {
         patch.praCetakClientApproved = false;
         patch.praCetakClientApprovedAt = '';
         patch.praCetakClientApprovedBy = '';
+        patch.mockupStatus = 'draft_revision';
+        patch.mockupApprovedAt = '';
+        patch.mockupApprovedBy = '';
         patch.praCetakFilmReady = false;
         patch.praCetakFilmReadyAt = '';
+        patch.filmAfdukStatus = 'waiting_film';
+        patch.filmAfdukUpdatedAt = todayIso;
+        patch.filmAfdukUpdatedBy = actorName;
       }
 
       try {
-        await updateDoc(doc(db, 'customerPos', po.id), patch);
+        const batch = writeBatch(db);
+        if (stage === 'film_ready' || stage === 'reset_revision') {
+          const syncedFilm: FilmAfdukStatus =
+            stage === 'film_ready' ? 'film_ready' : 'waiting_film';
+          const simulatedPo: CustomerPo = {
+            ...po,
+            filmAfdukStatus: syncedFilm,
+            praCetakFilmReady: stage === 'film_ready',
+          };
+          const autoStatus = computeAutoPoStatus(
+            simulatedPo,
+            deliveryOrders,
+            transactions,
+            purchasingOrders,
+            orders
+          );
+          if (computePenawaranStatus(po).eligibleForSalesOrder) {
+            patch.status = autoStatus.mappedPoStatus;
+          }
+          orders
+            .filter((o) => o.poId === po.id)
+            .forEach((spk) => {
+              batch.update(doc(db, 'productionOrders', spk.id), {
+                filmAfdukStatus: syncedFilm,
+                filmAfdukUpdatedAt: todayIso,
+                filmAfdukUpdatedBy: actorName,
+                updatedAt: serverTimestamp(),
+              });
+            });
+        }
+        batch.update(doc(db, 'customerPos', po.id), patch);
+        await batch.commit();
         const toastTitle =
           stage === 'mockup_uploaded'
             ? 'Mockup Final Siap Ditinjau'
             : stage === 'client_approved'
-            ? 'ACC Mockup Klien Tercatat'
+            ? 'ACC Mockup Final Tercatat'
             : stage === 'film_ready'
-            ? 'Print Mockup & Film/Screen Siap'
+            ? 'Film Ready — Status SO In Production'
             : 'Status Pra-Cetak Dibuka Kembali untuk Revisi';
         pushToast({
           title: toastTitle,
@@ -3530,7 +4135,117 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
         handleFirestoreError(error, OperationType.UPDATE, `customerPos/${po.id}/praCetak`);
       }
     },
-    [user, profile, posById, pushToast]
+    [user, profile, posById, designImagesByPoId, deliveryOrders, transactions, purchasingOrders, orders, pushToast]
+  );
+
+  const updateFilmAfdukStatus = useCallback(
+    async (
+      target: { poId?: string; spkId?: string },
+      nextStatus: FilmAfdukStatus,
+      notes?: string
+    ) => {
+      if (!user) return;
+      const validStatuses = new Set<FilmAfdukStatus>([
+        'waiting_film',
+        'processing_film',
+        'film_ready',
+      ]);
+      if (!validStatuses.has(nextStatus)) return;
+
+      const spk = target.spkId ? orders.find((o) => o.id === target.spkId) : undefined;
+      const resolvedPoId = target.poId || spk?.poId || '';
+      const po = resolvedPoId ? posById[resolvedPoId] : undefined;
+      if (!po && !spk) return;
+
+      const nowIso = new Date().toLocaleString('id-ID', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const actorName = clampText(
+        profile?.displayName || user.displayName || user.email || 'Operator Afduk',
+        120
+      );
+      const isReady = nextStatus === 'film_ready';
+      const now = serverTimestamp();
+
+      let autoSwitchedToInProduction = false;
+
+      try {
+        const batch = writeBatch(db);
+        if (po) {
+          const simulatedPo: CustomerPo = {
+            ...po,
+            filmAfdukStatus: nextStatus,
+            praCetakFilmReady: isReady,
+          };
+          const autoStatus = computeAutoPoStatus(
+            simulatedPo,
+            deliveryOrders,
+            transactions,
+            purchasingOrders,
+            orders
+          );
+          const poEligible = computePenawaranStatus(po).eligibleForSalesOrder;
+
+          const poPatch: Record<string, unknown> = {
+            filmAfdukStatus: nextStatus,
+            filmAfdukUpdatedAt: nowIso,
+            filmAfdukUpdatedBy: actorName,
+            praCetakFilmReady: isReady,
+            praCetakFilmReadyAt: isReady ? todayIso : '',
+            updatedAt: now,
+          };
+          if (poEligible) {
+            poPatch.status = autoStatus.mappedPoStatus;
+            if (isReady && autoStatus.mappedPoStatus === 'in_production' && po.status !== 'in_production') {
+              autoSwitchedToInProduction = true;
+            }
+          }
+          if (notes !== undefined) {
+            poPatch.praCetakNotes = clampText(notes, 240);
+          }
+          batch.update(doc(db, 'customerPos', po.id), poPatch);
+
+          orders
+            .filter((o) => o.poId === po.id)
+            .forEach((linkedSpk) => {
+              batch.update(doc(db, 'productionOrders', linkedSpk.id), {
+                filmAfdukStatus: nextStatus,
+                filmAfdukUpdatedAt: nowIso,
+                filmAfdukUpdatedBy: actorName,
+                updatedAt: now,
+              });
+            });
+        } else if (spk) {
+          batch.update(doc(db, 'productionOrders', spk.id), {
+            filmAfdukStatus: nextStatus,
+            filmAfdukUpdatedAt: nowIso,
+            filmAfdukUpdatedBy: actorName,
+            updatedAt: now,
+          });
+        }
+
+        await batch.commit();
+        pushToast({
+          title: autoSwitchedToInProduction
+            ? 'Film Ready — Status SO In Production'
+            : `Status Film/Afduk: ${FILM_AFDUK_STATUS_META[nextStatus].label}`,
+          description: po ? po.poNumber : spk?.spkNumber || '',
+          variant: isReady ? 'success' : 'info',
+        });
+      } catch (error) {
+        handleFirestoreError(
+          error,
+          OperationType.UPDATE,
+          po ? `customerPos/${po.id}/filmAfduk` : `productionOrders/${spk?.id}/filmAfduk`
+        );
+      }
+    },
+    [user, profile, orders, posById, deliveryOrders, transactions, purchasingOrders, pushToast]
   );
 
   // --- Production Orders ---
@@ -3559,28 +4274,13 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
         return null;
       }
 
-      if (payload.poId && posById[payload.poId]) {
-        const linkedPo = posById[payload.poId];
-        const materialReady =
-          linkedPo.orderType === 'makloon_masuk'
-            ? Boolean(linkedPo.customerMaterialReceived)
-            : linkedPo.materialProcurementStatus === 'ready' ||
-              purchasingOrders.some(
-                (pur) =>
-                  isSoLinkedPurchasingType(pur.purchaseType) &&
-                  pur.poId === linkedPo.id &&
-                  pur.status === 'received'
-              );
-        const praCetakReady = Boolean(linkedPo.praCetakFilmReady);
-        if (!materialReady || !praCetakReady) {
-          pushToast({
-            title: 'Cetak SPK Terkunci',
-            description: `${linkedPo.poNumber} belum memenuhi syarat Barang Tiba dan Film/Screen Siap.`,
-            variant: 'warning',
-          });
-          return null;
-        }
-      }
+      const linkedPo = payload.poId ? posById[payload.poId] : undefined;
+      const linkedPrimaryMockup = linkedPo
+        ? resolvePrimaryMockupImage(linkedPo, designImagesByPoId[linkedPo.id] || [])
+        : null;
+      const inheritedFilmStatus: FilmAfdukStatus = linkedPo
+        ? resolveFilmAfdukStatus(linkedPo)
+        : 'waiting_film';
 
       const id = generateDocId('spk');
       const docPayload = {
@@ -3598,6 +4298,21 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
         status: 'queued' as ProductionStatus,
         deadline: clampText(payload.deadline, 20),
         notes: clampText(payload.notes || '', 240),
+        // Salinan otomatis Mockup Final & Spesifikasi Desain dari SO
+        ...(linkedPrimaryMockup?.dataUrl
+          ? {
+              mockupImageDataUrl: linkedPrimaryMockup.dataUrl,
+              mockupImageFileName: clampText(linkedPrimaryMockup.fileName, 140),
+            }
+          : {}),
+        designInkColors: clampText(linkedPo?.designInkColors || '', 160),
+        designPrintPosition: clampText(linkedPo?.designPrintPosition || '', 160),
+        designPrintAreaSize: clampText(linkedPo?.designPrintAreaSize || '', 120),
+        designNotes: clampText(linkedPo?.designNotes || '', 240),
+        designRepeatOrPlain: linkedPo ? isRepeatOrPlainOrder(linkedPo) : false,
+        filmAfdukStatus: inheritedFilmStatus,
+        filmAfdukUpdatedAt: linkedPo?.filmAfdukUpdatedAt || '',
+        filmAfdukUpdatedBy: linkedPo?.filmAfdukUpdatedBy || '',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
@@ -3606,7 +4321,7 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
         await setDoc(doc(db, 'productionOrders', id), docPayload);
         pushToast({
           title: 'SPK Produksi Diterbitkan',
-          description: `${spkNumber} masuk ke antrean produksi real-time.`,
+          description: `${spkNumber} masuk ke antrean produksi dengan mockup & spesifikasi desain SO.`,
           variant: 'success',
         });
         return {
@@ -3624,25 +4339,56 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
           status: 'queued',
           deadline: clampText(payload.deadline, 20),
           notes: clampText(payload.notes || '', 240),
+          mockupImageDataUrl: linkedPrimaryMockup?.dataUrl,
+          mockupImageFileName: linkedPrimaryMockup?.fileName,
+          designInkColors: docPayload.designInkColors,
+          designPrintPosition: docPayload.designPrintPosition,
+          designPrintAreaSize: docPayload.designPrintAreaSize,
+          designNotes: docPayload.designNotes,
+          designRepeatOrPlain: docPayload.designRepeatOrPlain,
+          filmAfdukStatus: inheritedFilmStatus,
+          filmAfdukUpdatedAt: docPayload.filmAfdukUpdatedAt,
+          filmAfdukUpdatedBy: docPayload.filmAfdukUpdatedBy,
         };
       } catch (error) {
         handleFirestoreError(error, OperationType.CREATE, `productionOrders/${id}`);
         return null;
       }
     },
-    [user, posById, purchasingOrders, pushToast]
+    [user, posById, designImagesByPoId, pushToast]
   );
 
   const updateProductionProgress = useCallback(
     async (orderId: string, status: ProductionStatus, completedQty: number) => {
       const order = orders.find((o) => o.id === orderId);
       if (!order || status === 'completed') return;
+      const nextCompletedQty = Math.min(order.targetQty, clampNonNegativeNumber(completedQty));
       try {
-        await updateDoc(doc(db, 'productionOrders', orderId), {
+        const batch = writeBatch(db);
+        const now = serverTimestamp();
+        batch.update(doc(db, 'productionOrders', orderId), {
           status,
-          completedQty: Math.min(order.targetQty, clampNonNegativeNumber(completedQty)),
-          updatedAt: serverTimestamp(),
+          completedQty: nextCompletedQty,
+          updatedAt: now,
         });
+        if (order.poId && posById[order.poId]) {
+          const linkedPo = posById[order.poId];
+          const simulatedOrders = orders.map((o) =>
+            o.id === orderId ? { ...o, status, completedQty: nextCompletedQty } : o
+          );
+          const autoStatus = computeAutoPoStatus(
+            linkedPo,
+            deliveryOrders,
+            transactions,
+            purchasingOrders,
+            simulatedOrders
+          );
+          batch.update(doc(db, 'customerPos', linkedPo.id), {
+            status: autoStatus.mappedPoStatus,
+            updatedAt: now,
+          });
+        }
+        await batch.commit();
         pushToast({
           title: 'Progres Produksi Diperbarui',
           description: `${order.spkNumber} kini berstatus ${status === 'in_progress' ? 'Sedang Proses' : status === 'qc' ? 'Quality Control' : 'Antrean'}.`,
@@ -3652,7 +4398,7 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
         handleFirestoreError(error, OperationType.UPDATE, `productionOrders/${orderId}`);
       }
     },
-    [orders, pushToast]
+    [orders, posById, deliveryOrders, transactions, purchasingOrders, pushToast]
   );
 
   const completeProductionOrder = useCallback(
@@ -3665,12 +4411,57 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
 
       const batch = writeBatch(db);
       const now = serverTimestamp();
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const actorName = clampText(
+        profile?.displayName || user.displayName || user.email || 'Karyawan Produksi',
+        120
+      );
 
       batch.update(doc(db, 'productionOrders', order.id), {
         status: 'completed',
         completedQty: order.targetQty,
         updatedAt: now,
       });
+
+      if (order.poId && posById[order.poId]) {
+        const linkedPo = posById[order.poId];
+        const simulatedOrders = orders.map((o) =>
+          o.id === order.id
+            ? { ...o, status: 'completed' as ProductionStatus, completedQty: order.targetQty }
+            : o
+        );
+        const allSpksCompleted = simulatedOrders
+          .filter((o) => o.poId === linkedPo.id)
+          .every((o) => o.status === 'completed');
+        const simulatedPo: CustomerPo = {
+          ...linkedPo,
+          ...(allSpksCompleted
+            ? {
+                printCompleted: true,
+                printCompletedAt: todayIso,
+                printCompletedBy: actorName,
+              }
+            : {}),
+        };
+        const autoStatus = computeAutoPoStatus(
+          simulatedPo,
+          deliveryOrders,
+          transactions,
+          purchasingOrders,
+          simulatedOrders
+        );
+        batch.update(doc(db, 'customerPos', linkedPo.id), {
+          ...(allSpksCompleted
+            ? {
+                printCompleted: true,
+                printCompletedAt: todayIso,
+                printCompletedBy: actorName,
+              }
+            : {}),
+          status: autoStatus.mappedPoStatus,
+          updatedAt: now,
+        });
+      }
 
       let deductedCount = 0;
       if (product) {
@@ -3721,17 +4512,17 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
       try {
         await batch.commit();
         pushToast({
-          title: `Produksi ${order.spkNumber} Selesai`,
+          title: `Selesai Cetak — ${order.spkNumber}`,
           description: product
             ? `+${order.targetQty} ${product.unit} ${product.name} masuk stok${deductedCount > 0 ? ` dan ${deductedCount} bahan baku otomatis terpotong` : ''}.`
-            : `${order.productName || 'Item Produksi'} (${order.targetQty} Pcs) selesai diproduksi.`,
+            : `${order.productName || 'Item Produksi'} (${order.targetQty} Pcs) selesai cetak.`,
           variant: 'success',
         });
       } catch (error) {
         handleFirestoreError(error, OperationType.WRITE, `productionOrders/${order.id}/complete`);
       }
     },
-    [user, orders, itemsById, bomsByProductId, pushToast]
+    [user, profile, orders, posById, deliveryOrders, transactions, purchasingOrders, itemsById, bomsByProductId, pushToast]
   );
 
   // --- Finance CRUD ---
@@ -3750,46 +4541,144 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
       }
 
       const id = generateDocId('fin');
+      const amount = clampNonNegativeNumber(payload.amount);
+      const txDate = clampText(payload.txDate, 20);
+      const now = serverTimestamp();
+
+      const newTxRecord: FinanceTransaction = {
+        id,
+        ownerId: user.uid,
+        docNumber,
+        txType: payload.txType,
+        category: payload.category,
+        partnerId: payload.partnerId || '',
+        ...(payload.poId ? { poId: payload.poId } : {}),
+        amount,
+        txDate,
+        description,
+        status: payload.status,
+      };
+
+      const linkedPo =
+        payload.txType === 'income'
+          ? payload.poId
+            ? posById[payload.poId]
+            : customerPos.find((p) => {
+                const poUpper = (p.poNumber || '').trim().toUpperCase();
+                return (
+                  poUpper.length > 0 &&
+                  (docNumber.includes(poUpper) || description.toUpperCase().includes(poUpper))
+                );
+              })
+          : undefined;
+
       try {
-        await setDoc(doc(db, 'financeTransactions', id), {
-          id,
-          ownerId: user.uid,
-          docNumber,
-          txType: payload.txType,
-          category: payload.category,
-          partnerId: payload.partnerId || '',
-          ...(payload.poId ? { poId: payload.poId } : {}),
-          amount: clampNonNegativeNumber(payload.amount),
-          txDate: clampText(payload.txDate, 20),
-          description,
-          status: payload.status,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
+        const batch = writeBatch(db);
+        batch.set(doc(db, 'financeTransactions', id), {
+          ...newTxRecord,
+          createdAt: now,
+          updatedAt: now,
         });
+
+        let autoCompletedPoNumber = '';
+        if (linkedPo) {
+          const simulatedTxs = [...transactions, newTxRecord];
+          const autoStatus = computeAutoPoStatus(
+            linkedPo,
+            deliveryOrders,
+            simulatedTxs,
+            purchasingOrders,
+            orders
+          );
+          batch.update(doc(db, 'customerPos', linkedPo.id), {
+            ...(autoStatus.isPaidInFull ? { paymentStatus: 'Lunas' as PoPaymentStatus } : {}),
+            status: autoStatus.mappedPoStatus,
+            updatedAt: now,
+          });
+          if (autoStatus.mappedPoStatus === 'completed') {
+            autoCompletedPoNumber = linkedPo.poNumber;
+          }
+        }
+
+        await batch.commit();
         pushToast({
-          title: 'Transaksi Tercatat',
-          description: `${docNumber} disimpan ke Monitoring AR & Kas.`,
+          title: autoCompletedPoNumber
+            ? `Pelunasan Tercatat — SO ${autoCompletedPoNumber} Completed`
+            : 'Transaksi Tercatat',
+          description: autoCompletedPoNumber
+            ? `${docNumber} disimpan & sisa tagihan lunas. Status Sales Order otomatis Completed.`
+            : `${docNumber} disimpan ke Monitoring AR & Kas.`,
           variant: 'success',
         });
       } catch (error) {
         handleFirestoreError(error, OperationType.CREATE, `financeTransactions/${id}`);
       }
     },
-    [user, pushToast]
+    [user, posById, customerPos, transactions, deliveryOrders, purchasingOrders, orders, pushToast]
   );
 
   const toggleTransactionStatus = useCallback(
     async (txId: string) => {
       const tx = transactions.find((t) => t.id === txId);
       if (!tx) return;
-      const nextStatus = tx.status === 'paid' ? 'pending' : 'paid';
+      const nextStatus: FinanceStatus = tx.status === 'paid' ? 'pending' : 'paid';
+      const now = serverTimestamp();
+
+      const linkedPo =
+        tx.txType === 'income'
+          ? tx.poId
+            ? posById[tx.poId]
+            : customerPos.find((p) => {
+                const poUpper = (p.poNumber || '').trim().toUpperCase();
+                return (
+                  poUpper.length > 0 &&
+                  (tx.docNumber.toUpperCase().includes(poUpper) ||
+                    tx.description.toUpperCase().includes(poUpper))
+                );
+              })
+          : undefined;
+
       try {
-        await updateDoc(doc(db, 'financeTransactions', txId), {
+        const batch = writeBatch(db);
+        batch.update(doc(db, 'financeTransactions', txId), {
           status: nextStatus,
-          updatedAt: serverTimestamp(),
+          updatedAt: now,
         });
+
+        let autoCompletedPoNumber = '';
+        if (linkedPo) {
+          const simulatedTxs = transactions.map((t) =>
+            t.id === txId ? { ...t, status: nextStatus } : t
+          );
+          const autoStatus = computeAutoPoStatus(
+            linkedPo,
+            deliveryOrders,
+            simulatedTxs,
+            purchasingOrders,
+            orders
+          );
+          const nextPayStatus: PoPaymentStatus = autoStatus.isPaidInFull
+            ? 'Lunas'
+            : (linkedPo.dpAmount || 0) > 0
+            ? 'DP Masuk'
+            : 'Belum Bayar';
+          batch.update(doc(db, 'customerPos', linkedPo.id), {
+            paymentStatus: nextPayStatus,
+            status: autoStatus.mappedPoStatus,
+            updatedAt: now,
+          });
+          if (autoStatus.mappedPoStatus === 'completed') {
+            autoCompletedPoNumber = linkedPo.poNumber;
+          }
+        }
+
+        await batch.commit();
         pushToast({
-          title: nextStatus === 'paid' ? 'Ditandai Lunas' : 'Dikembalikan ke Tertunda',
+          title: autoCompletedPoNumber
+            ? `Lunas — SO ${autoCompletedPoNumber} Otomatis Completed`
+            : nextStatus === 'paid'
+            ? 'Ditandai Lunas'
+            : 'Dikembalikan ke Tertunda',
           description: tx.docNumber,
           variant: 'success',
         });
@@ -3797,7 +4686,7 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
         handleFirestoreError(error, OperationType.UPDATE, `financeTransactions/${txId}`);
       }
     },
-    [transactions, pushToast]
+    [transactions, posById, customerPos, deliveryOrders, purchasingOrders, orders, pushToast]
   );
 
   const deleteFinanceTransaction = useCallback(
@@ -3896,8 +4785,10 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
       saveCustomerPo,
       updatePoStatus,
       updatePoQuickField,
+      convertPenawaranToSalesOrder,
       deleteCustomerPo,
       createPurchasingOrder,
+      createPurchasingOrdersBatch,
       updatePurchasingSubconStage,
       receivePurchasingOrder,
       deletePurchasingOrder,
@@ -3910,6 +4801,7 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
       uploadPraCetakMockupImage,
       deletePraCetakMockupImage,
       updatePraCetakStage,
+      updateFilmAfdukStatus,
       createProductionOrder,
       updateProductionProgress,
       completeProductionOrder,
@@ -3995,8 +4887,10 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
       saveCustomerPo,
       updatePoStatus,
       updatePoQuickField,
+      convertPenawaranToSalesOrder,
       deleteCustomerPo,
       createPurchasingOrder,
+      createPurchasingOrdersBatch,
       updatePurchasingSubconStage,
       receivePurchasingOrder,
       deletePurchasingOrder,
@@ -4009,6 +4903,7 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
       uploadPraCetakMockupImage,
       deletePraCetakMockupImage,
       updatePraCetakStage,
+      updateFilmAfdukStatus,
       createProductionOrder,
       updateProductionProgress,
       completeProductionOrder,

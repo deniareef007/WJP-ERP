@@ -185,9 +185,6 @@ function ErpShell() {
             {activeModule === 'inventory' && (
               <InventoryView createSignal={0} />
             )}
-            {activeModule === 'production_pracetak' && (
-              <ProductionView subView="pracetak" createSignal={0} />
-            )}
             {activeModule === 'production_spk' && (
               <ProductionView subView="spk" createSignal={0} />
             )}

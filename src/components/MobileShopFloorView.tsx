@@ -6,8 +6,10 @@ import {
   Eye,
   Factory,
   FileDown,
+  Film,
   Monitor,
   Package,
+  Palette,
   Play,
   RotateCcw,
   Search,
@@ -19,13 +21,24 @@ import { useErp } from '../context/ErpContext';
 import {
   DeliveryOrder,
   DeliveryStatus,
+  FilmAfdukStatus,
   PrintType,
   ProductionStatus,
 } from '../types/erp';
 import { CATEGORY_COLOR_MAP, formatDateID, formatNumber } from '../utils/formatters';
+import { computePenawaranStatus } from '../utils/penawaranStatus';
 import { computeAutoPoStatus } from '../utils/poStatus';
+import {
+  getDesignSpecsList,
+  isRepeatOrPlainOrder,
+  resolveFilmAfdukStatus,
+  resolvePrimaryMockupImage,
+  resolveSpkFilmAfdukStatus,
+  resolveSpkMockupImage,
+} from '../utils/praCetak';
 import { downloadSuratJalanPdf } from '../utils/suratJalanPdf';
 import { ConfirmDeliveryModal } from './ConfirmDeliveryModal';
+import { FilmAfdukControl } from './FilmAfdukControl';
 
 interface MobileShopFloorViewProps {
   onExitMobileMode?: () => void;
@@ -52,6 +65,7 @@ export function MobileShopFloorView({ onExitMobileMode }: MobileShopFloorViewPro
     updateDeliveryStatus,
     updateProductionProgress,
     completeProductionOrder,
+    updateFilmAfdukStatus,
     pushToast,
   } = useErp();
 
@@ -69,10 +83,25 @@ export function MobileShopFloorView({ onExitMobileMode }: MobileShopFloorViewPro
   const [spkStatusFilter, setSpkStatusFilter] = useState<'ACTIVE' | 'ALL' | ProductionStatus>(
     'ACTIVE'
   );
+  const [updatingFilmKey, setUpdatingFilmKey] = useState<string | null>(null);
   const [mockupLightbox, setMockupLightbox] = useState<{
     title: string;
     dataUrl: string;
   } | null>(null);
+
+  const handleFilmStatusChange = async (
+    target: { poId?: string; spkId?: string },
+    nextStatus: FilmAfdukStatus,
+    key: string
+  ) => {
+    if (updatingFilmKey) return;
+    setUpdatingFilmKey(key);
+    try {
+      await updateFilmAfdukStatus(target, nextStatus);
+    } finally {
+      setUpdatingFilmKey(null);
+    }
+  };
 
   const deliveryCounts = useMemo(() => {
     const ready = deliveryOrders.filter((d) => d.status === 'ready').length;
@@ -129,6 +158,25 @@ export function MobileShopFloorView({ onExitMobileMode }: MobileShopFloorViewPro
       );
     });
   }, [orders, spkSearch, spkStatusFilter, spkPrintFilter, itemsById]);
+
+  const activeSosPendingSpk = useMemo(() => {
+    const q = spkSearch.trim().toLowerCase();
+    const poIdsWithActiveSpk = new Set(
+      orders.filter((o) => o.poId && o.status !== 'completed').map((o) => o.poId as string)
+    );
+    return customerPos.filter((po) => {
+      if (po.returnedToPenawaran || po.status === 'completed') return false;
+      if (!computePenawaranStatus(po).eligibleForSalesOrder) return false;
+      if (poIdsWithActiveSpk.has(po.id)) return false;
+      if (!q) return true;
+      const cust = partnersById[po.customerId];
+      return (
+        po.poNumber.toLowerCase().includes(q) ||
+        po.brandName.toLowerCase().includes(q) ||
+        (cust?.name || '').toLowerCase().includes(q)
+      );
+    });
+  }, [customerPos, orders, spkSearch, partnersById]);
 
   return (
     <div className="max-w-2xl mx-auto space-y-4 pb-8">
@@ -272,7 +320,7 @@ export function MobileShopFloorView({ onExitMobileMode }: MobileShopFloorViewPro
                   ? posById[d.poId] || customerPos.find((p) => p.id === d.poId)
                   : undefined;
                 const autoPo = po
-                  ? computeAutoPoStatus(po, deliveryOrders, transactions, purchasingOrders)
+                  ? computeAutoPoStatus(po, deliveryOrders, transactions, purchasingOrders, orders)
                   : null;
 
                 return (
@@ -484,6 +532,123 @@ export function MobileShopFloorView({ onExitMobileMode }: MobileShopFloorViewPro
             </div>
           </div>
 
+          {/* Kontrol Film / Afduk untuk SO Aktif yang belum dicetak SPK */}
+          {activeSosPendingSpk.length > 0 && (
+            <div className="bg-white border border-slate-200 rounded-2xl p-3.5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Film className="w-4 h-4 text-indigo-600 shrink-0" />
+                  <h3 className="text-xs font-bold text-slate-900 truncate">
+                    Kontrol Film / Afduk — SO Aktif ({activeSosPendingSpk.length})
+                  </h3>
+                </div>
+                <span className="text-[10px] font-semibold text-slate-500 shrink-0">
+                  Belum cetak SPK
+                </span>
+              </div>
+
+              <div className="space-y-2.5">
+                {activeSosPendingSpk.map((po) => {
+                  const cust = partnersById[po.customerId];
+                  const poImages = designImagesByPoId[po.id] || [];
+                  const primaryMockup = resolvePrimaryMockupImage(po, poImages);
+                  const specs = getDesignSpecsList(po);
+                  const repeatPlain = isRepeatOrPlainOrder(po);
+                  const filmStatus = resolveFilmAfdukStatus(po);
+                  const busyKey = `so-${po.id}`;
+
+                  return (
+                    <div
+                      key={po.id}
+                      className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2.5"
+                    >
+                      <div className="flex items-start gap-2.5">
+                        {primaryMockup ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setMockupLightbox({
+                                title: `Mockup Final — ${po.poNumber}`,
+                                dataUrl: primaryMockup.dataUrl,
+                              })
+                            }
+                            className="w-14 h-14 rounded-lg border border-slate-200 bg-white overflow-hidden shrink-0 cursor-pointer"
+                            title="Ketuk untuk perbesar Mockup Final"
+                          >
+                            <img
+                              src={primaryMockup.dataUrl}
+                              alt={primaryMockup.fileName}
+                              className="w-full h-full object-cover"
+                            />
+                          </button>
+                        ) : (
+                          <div className="w-14 h-14 rounded-lg border border-dashed border-slate-300 bg-white flex items-center justify-center text-[9px] text-slate-400 font-semibold text-center px-1 shrink-0">
+                            {repeatPlain ? 'Repeat / Polos' : 'Tanpa Mockup'}
+                          </div>
+                        )}
+
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-mono text-xs font-extrabold text-slate-900">
+                              {po.poNumber}
+                            </span>
+                            {repeatPlain && (
+                              <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-700 text-[9px] font-bold">
+                                Repeat / Polos
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-xs font-semibold text-slate-800 truncate">
+                            {po.brandName}
+                            {cust ? ` · ${cust.name}` : ''}
+                          </div>
+                          {specs.length > 0 && (
+                            <div className="text-[10px] text-slate-600 leading-snug line-clamp-2">
+                              {specs.map((s) => `${s.label}: ${s.value}`).join(' · ')}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[10px] font-bold uppercase tracking-wide text-slate-600">
+                            Tahap 1: Film Ready
+                          </span>
+                          {filmStatus === 'film_ready' && (
+                            <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 text-[10px] font-bold">
+                              Film Ready ✓ (SO In Production)
+                            </span>
+                          )}
+                        </div>
+                        <FilmAfdukControl
+                          size="md"
+                          showHeader
+                          status={filmStatus}
+                          busy={updatingFilmKey === busyKey}
+                          updatedAt={po.filmAfdukUpdatedAt ? formatDateID(po.filmAfdukUpdatedAt) : undefined}
+                          updatedBy={po.filmAfdukUpdatedBy}
+                          onChange={(next) => handleFilmStatusChange({ poId: po.id }, next, busyKey)}
+                        />
+                        {filmStatus !== 'film_ready' && (
+                          <button
+                            type="button"
+                            disabled={updatingFilmKey === busyKey}
+                            onClick={() => handleFilmStatusChange({ poId: po.id }, 'film_ready', busyKey)}
+                            className="w-full inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+                          >
+                            <CheckCircle2 className="w-4 h-4" />
+                            Selesai (Film Ready)
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {filteredSpks.length === 0 ? (
             <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center text-xs text-slate-500">
               Tidak ada SPK yang sesuai filter.
@@ -492,6 +657,10 @@ export function MobileShopFloorView({ onExitMobileMode }: MobileShopFloorViewPro
             <div className="space-y-3">
               {filteredSpks.map((order) => {
                 const product = order.productId ? itemsById[order.productId] : undefined;
+                const linkedPo = order.poId
+                  ? posById[order.poId] || customerPos.find((p) => p.id === order.poId)
+                  : undefined;
+                const poImages = order.poId ? designImagesByPoId[order.poId] || [] : [];
                 const pct = Math.min(
                   100,
                   Math.round((order.completedQty / Math.max(1, order.targetQty)) * 100)
@@ -500,12 +669,20 @@ export function MobileShopFloorView({ onExitMobileMode }: MobileShopFloorViewPro
                 const catTheme = product
                   ? CATEGORY_COLOR_MAP[product.packagingCategory]
                   : CATEGORY_COLOR_MAP.Umum;
-                const poMockup =
-                  order.poId && designImagesByPoId[order.poId]
-                    ? designImagesByPoId[order.poId].find(
-                        (img) => img.imageKind === 'mockup_final'
-                      ) || designImagesByPoId[order.poId][0]
-                    : undefined;
+                const spkMockup = resolveSpkMockupImage(order, linkedPo, poImages);
+                const designSpecs = getDesignSpecsList({
+                  designInkColors: order.designInkColors ?? linkedPo?.designInkColors,
+                  designPrintPosition: order.designPrintPosition ?? linkedPo?.designPrintPosition,
+                  designPrintAreaSize: order.designPrintAreaSize ?? linkedPo?.designPrintAreaSize,
+                  designNotes: order.designNotes ?? linkedPo?.designNotes,
+                });
+                const repeatPlain =
+                  Boolean(order.designRepeatOrPlain) ||
+                  (linkedPo ? isRepeatOrPlainOrder(linkedPo) : false);
+                const filmStatus = resolveSpkFilmAfdukStatus(order, linkedPo);
+                const filmUpdatedAt = order.filmAfdukUpdatedAt || linkedPo?.filmAfdukUpdatedAt;
+                const filmUpdatedBy = order.filmAfdukUpdatedBy || linkedPo?.filmAfdukUpdatedBy;
+                const filmBusyKey = `spk-${order.id}`;
 
                 return (
                   <div
@@ -513,44 +690,23 @@ export function MobileShopFloorView({ onExitMobileMode }: MobileShopFloorViewPro
                     className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3 shadow-xs"
                   >
                     <div className="flex items-start justify-between gap-2.5">
-                      <div className="flex items-start gap-2.5 min-w-0">
-                        {poMockup && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setMockupLightbox({
-                                title: `Mockup ${order.spkNumber}`,
-                                dataUrl: poMockup.dataUrl,
-                              })
-                            }
-                            className="w-12 h-12 rounded-xl border border-slate-200 overflow-hidden shrink-0 cursor-pointer"
-                            title="Lihat Mockup Disetujui"
-                          >
-                            <img
-                              src={poMockup.dataUrl}
-                              alt={poMockup.fileName}
-                              className="w-full h-full object-cover"
-                            />
-                          </button>
-                        )}
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                            <span className="font-mono font-extrabold text-slate-900">
-                              {order.spkNumber}
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                          <span className="font-mono font-extrabold text-slate-900">
+                            {order.spkNumber}
+                          </span>
+                          {order.poNumber && (
+                            <span className="font-mono font-semibold text-indigo-700">
+                              · SO: {order.poNumber}
                             </span>
-                            {order.poNumber && (
-                              <span className="font-mono font-semibold text-indigo-700">
-                                · SO: {order.poNumber}
-                              </span>
-                            )}
-                          </div>
-                          <div className="font-bold text-sm text-slate-900 truncate mt-0.5">
-                            {product ? product.name : order.productName || order.productId}
-                          </div>
-                          <div className="text-[11px] text-slate-500">
-                            {order.printType || 'Produksi'} · Target{' '}
-                            {formatDateID(order.deadline)}
-                          </div>
+                          )}
+                        </div>
+                        <div className="font-bold text-sm text-slate-900 truncate mt-0.5">
+                          {product ? product.name : order.productName || order.productId}
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          {order.printType || 'Produksi'} · Target{' '}
+                          {formatDateID(order.deadline)}
                         </div>
                       </div>
 
@@ -559,6 +715,120 @@ export function MobileShopFloorView({ onExitMobileMode }: MobileShopFloorViewPro
                       >
                         {meta.label}
                       </span>
+                    </div>
+
+                    {/* Mockup Final & Spesifikasi Desain */}
+                    {(spkMockup || designSpecs.length > 0 || repeatPlain) && (
+                      <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-3 flex items-start gap-3">
+                        {spkMockup ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setMockupLightbox({
+                                title: `Mockup Final — ${order.spkNumber}`,
+                                dataUrl: spkMockup.dataUrl,
+                              })
+                            }
+                            className="relative group w-16 h-16 rounded-xl border border-slate-200 bg-white overflow-hidden shrink-0 cursor-pointer"
+                            title="Ketuk untuk melihat Mockup Final"
+                          >
+                            <img
+                              src={spkMockup.dataUrl}
+                              alt={spkMockup.fileName}
+                              className="w-full h-full object-cover"
+                            />
+                            <span className="absolute inset-x-0 bottom-0 bg-slate-900/75 text-white text-[8px] font-bold text-center py-0.5">
+                              MOCKUP
+                            </span>
+                          </button>
+                        ) : (
+                          <div className="w-14 h-14 rounded-xl border border-dashed border-slate-300 bg-white flex items-center justify-center text-[9px] text-slate-400 font-semibold text-center px-1 shrink-0">
+                            Repeat / Polos
+                          </div>
+                        )}
+
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-700 uppercase tracking-wide">
+                              <Palette className="w-3 h-3 text-indigo-600" />
+                              Spesifikasi Desain
+                            </span>
+                            {repeatPlain && (
+                              <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-700 text-[9px] font-bold">
+                                Repeat / Polos
+                              </span>
+                            )}
+                          </div>
+                          {designSpecs.length > 0 ? (
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-0.5 text-[11px]">
+                              {designSpecs.map((spec) => (
+                                <div key={spec.label} className="truncate text-slate-700">
+                                  <span className="text-slate-500">{spec.label}:</span>{' '}
+                                  <span className="font-semibold text-slate-900">{spec.value}</span>
+                                </div>
+                              ))}
+                            </div>
+                          ) : (
+                            <div className="text-[11px] text-slate-500">
+                              {repeatPlain
+                                ? 'Menggunakan desain lama / produk polos.'
+                                : 'Lihat gambar mockup final terlampir.'}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Tahap 1: Film Ready */}
+                    <div className="rounded-xl border border-slate-200/80 bg-slate-50/60 p-2.5 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wide text-slate-600">
+                          <Film className="w-3 h-3 text-indigo-600" />
+                          Tahap 1: Film Ready
+                        </div>
+                        {filmStatus === 'film_ready' ? (
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 text-[10px] font-bold">
+                            Film Ready ✓
+                          </span>
+                        ) : (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-semibold">
+                            Menunggu Film
+                          </span>
+                        )}
+                      </div>
+                      <FilmAfdukControl
+                        size="md"
+                        showHeader
+                        status={filmStatus}
+                        busy={updatingFilmKey === filmBusyKey}
+                        disabled={order.status === 'completed'}
+                        updatedAt={filmUpdatedAt ? formatDateID(filmUpdatedAt) : undefined}
+                        updatedBy={filmUpdatedBy}
+                        onChange={(next) =>
+                          handleFilmStatusChange(
+                            { poId: order.poId, spkId: order.id },
+                            next,
+                            filmBusyKey
+                          )
+                        }
+                      />
+                      {filmStatus !== 'film_ready' && order.status !== 'completed' && (
+                        <button
+                          type="button"
+                          disabled={updatingFilmKey === filmBusyKey}
+                          onClick={() =>
+                            handleFilmStatusChange(
+                              { poId: order.poId, spkId: order.id },
+                              'film_ready',
+                              filmBusyKey
+                            )
+                          }
+                          className="w-full inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+                        >
+                          <CheckCircle2 className="w-4 h-4" />
+                          Selesai (Film Ready)
+                        </button>
+                      )}
                     </div>
 
                     {/* Progress Bar */}
@@ -583,82 +853,88 @@ export function MobileShopFloorView({ onExitMobileMode }: MobileShopFloorViewPro
                     </div>
 
                     {order.status !== 'completed' ? (
-                      <div className="flex flex-wrap items-center gap-2 pt-1">
-                        {order.status === 'queued' && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              updateProductionProgress(
-                                order.id,
-                                'in_progress',
-                                Math.max(order.completedQty, Math.round(order.targetQty * 0.25))
-                              )
-                            }
-                            className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-blue-600 text-white text-xs font-bold hover:bg-blue-700 cursor-pointer"
-                          >
-                            <Play className="w-3.5 h-3.5" />
-                            Mulai
-                          </button>
-                        )}
-                        {order.status === 'in_progress' && (
-                          <>
+                      <div className="space-y-1.5 pt-1">
+                        <div className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                          Tahap 2: Proses &amp; Selesai Cetak
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          {order.status === 'queued' && (
                             <button
                               type="button"
                               onClick={() =>
                                 updateProductionProgress(
                                   order.id,
                                   'in_progress',
-                                  Math.min(
-                                    order.targetQty,
-                                    order.completedQty +
-                                      Math.max(1, Math.round(order.targetQty * 0.25))
-                                  )
+                                  Math.max(order.completedQty, Math.round(order.targetQty * 0.25))
                                 )
                               }
-                              className="py-2.5 px-3 rounded-xl border border-slate-200 text-slate-700 text-xs font-bold hover:bg-slate-50 cursor-pointer"
+                              className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-blue-600 text-white text-xs font-bold hover:bg-blue-700 cursor-pointer"
                             >
-                              +25% Output
+                              <Play className="w-3.5 h-3.5" />
+                              Mulai
                             </button>
+                          )}
+                          {order.status === 'in_progress' && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateProductionProgress(
+                                    order.id,
+                                    'in_progress',
+                                    Math.min(
+                                      order.targetQty,
+                                      order.completedQty +
+                                        Math.max(1, Math.round(order.targetQty * 0.25))
+                                    )
+                                  )
+                                }
+                                className="py-2.5 px-3 rounded-xl border border-slate-200 text-slate-700 text-xs font-bold hover:bg-slate-50 cursor-pointer"
+                              >
+                                +25% Output
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateProductionProgress(order.id, 'qc', order.targetQty)
+                                }
+                                className="py-2.5 px-3 rounded-xl bg-cyan-600 text-white text-xs font-bold hover:bg-cyan-700 cursor-pointer"
+                              >
+                                Masuk QC
+                              </button>
+                            </>
+                          )}
+                          {order.status === 'qc' && (
                             <button
                               type="button"
                               onClick={() =>
-                                updateProductionProgress(order.id, 'qc', order.targetQty)
+                                updateProductionProgress(
+                                  order.id,
+                                  'in_progress',
+                                  order.completedQty
+                                )
                               }
-                              className="py-2.5 px-3 rounded-xl bg-cyan-600 text-white text-xs font-bold hover:bg-cyan-700 cursor-pointer"
+                              className="inline-flex items-center gap-1 py-2.5 px-3 rounded-xl border border-slate-200 text-slate-700 text-xs font-bold hover:bg-slate-50 cursor-pointer"
                             >
-                              Masuk QC
+                              <RotateCcw className="w-3.5 h-3.5" />
+                              Revisi
                             </button>
-                          </>
-                        )}
-                        {order.status === 'qc' && (
+                          )}
                           <button
                             type="button"
-                            onClick={() =>
-                              updateProductionProgress(
-                                order.id,
-                                'in_progress',
-                                order.completedQty
-                              )
-                            }
-                            className="inline-flex items-center gap-1 py-2.5 px-3 rounded-xl border border-slate-200 text-slate-700 text-xs font-bold hover:bg-slate-50 cursor-pointer"
+                            onClick={() => completeProductionOrder(order.id)}
+                            title="Selesaikan cetak, potong BOM & masukkan stok jadi"
+                            className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 cursor-pointer"
                           >
-                            <RotateCcw className="w-3.5 h-3.5" />
-                            Revisi
+                            <CheckCircle className="w-3.5 h-3.5" />
+                            Selesai Cetak
                           </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => completeProductionOrder(order.id)}
-                          className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 cursor-pointer"
-                        >
-                          <CheckCircle className="w-3.5 h-3.5" />
-                          Selesai &amp; Potong BOM
-                        </button>
+                        </div>
                       </div>
                     ) : (
                       <div className="pt-2 border-t border-slate-100 text-[11px] font-semibold text-emerald-700 flex items-center gap-1.5">
                         <CheckCircle2 className="w-3.5 h-3.5" />
-                        Produksi selesai &amp; stok produk jadi telah masuk gudang.
+                        Tahap 2: Selesai Cetak ✓ — Stok produk jadi telah masuk gudang.
                       </div>
                     )}
                   </div>

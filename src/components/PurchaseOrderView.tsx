@@ -3,11 +3,16 @@ import {
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
+  Clock,
   Copy,
   Edit3,
   Eye,
   FileDown,
+  FileText,
+  Film,
   ImagePlus,
+  Lock,
+  Palette,
   Phone,
   Plus,
   RotateCcw,
@@ -15,11 +20,14 @@ import {
   ShieldAlert,
   Trash2,
   Upload,
+  Wallet,
   X,
 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import {
   CustomerPo,
+  FilmAfdukStatus,
+  MockupApprovalStatus,
   PoCategory,
   PoOrderType,
   PoPaymentStatus,
@@ -37,6 +45,17 @@ import { compressDesignImage } from '../utils/imageUpload';
 import { downloadPenawaranPdf } from '../utils/penawaranPdf';
 import { computePenawaranStatus } from '../utils/penawaranStatus';
 import { computeAutoPoStatus } from '../utils/poStatus';
+import {
+  FILM_AFDUK_STATUS_META,
+  MOCKUP_STATUS_META,
+  getDesignSpecsList,
+  isRepeatOrPlainOrder,
+  resolveFilmAfdukStatus,
+  resolveMockupStatus,
+  resolvePrimaryMockupImage,
+} from '../utils/praCetak';
+import { FilmAfdukControl } from './FilmAfdukControl';
+import { KpiCard } from './KpiCard';
 
 interface PurchaseOrderViewProps {
   viewMode?: 'penawaran' | 'sales_order';
@@ -53,6 +72,16 @@ export const PO_CATEGORIES: PoCategory[] = [
   'Sample',
 ];
 
+function deriveOrderTypeFromCategory(category: PoCategory): PoOrderType {
+  if (category === 'Makloon Datar' || category === 'Makloon Silinder') {
+    return 'makloon_masuk';
+  }
+  if (category === 'Offset & Printing') {
+    return 'offset_printing';
+  }
+  return 'regular';
+}
+
 function buildDefaultDocumentNumber(count: number, isPenawaran: boolean): string {
   const now = new Date();
   const mm = String(now.getMonth() + 1).padStart(2, '0');
@@ -67,6 +96,7 @@ export function PurchaseOrderView({
 }: PurchaseOrderViewProps) {
   const isPenawaran = viewMode === 'penawaran';
   const {
+    profile,
     isSuperAdmin,
     isOwner,
     customerPos,
@@ -76,29 +106,59 @@ export function PurchaseOrderView({
     deliveryOrders,
     transactions,
     purchasingOrders,
+    orders,
     partnersById,
     itemsById,
     employeesById,
     designImagesByPoId,
     saveCustomerPo,
-    updatePoStatus,
     updatePoQuickField,
+    convertPenawaranToSalesOrder,
+    updateFilmAfdukStatus,
+    uploadPraCetakMockupImage,
+    deletePraCetakMockupImage,
     deleteCustomerPo,
     pushToast,
     selectedMonth,
     selectedYear,
   } = useErp();
 
+  // Mockup & Spesifikasi Desain diisi oleh Designer (Superadmin tetap terbuka penuh)
+  const canEditMockup =
+    isSuperAdmin ||
+    profile?.role === 'designer' ||
+    profile?.role === 'produksi' ||
+    Boolean(profile?.departmentNote?.toLowerCase().includes('design'));
+
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
   const [modalOpen, setModalOpen] = useState(false);
   const [editingPo, setEditingPo] = useState<CustomerPo | null>(null);
+  const [detailPoId, setDetailPoId] = useState<string | null>(null);
+  const [convertingPoId, setConvertingPoId] = useState<string | null>(null);
+  const [updatingFilmPoId, setUpdatingFilmPoId] = useState<string | null>(null);
   const [productSearchFilter, setProductSearchFilter] = useState('');
   const [brandDropdownOpen, setBrandDropdownOpen] = useState(false);
   const [rowProductFilters, setRowProductFilters] = useState<
     Array<{ kategori: string; jenisProduk: string }>
   >([{ kategori: 'ALL', jenisProduk: 'ALL' }]);
   const [uploadingDesign, setUploadingDesign] = useState(false);
+  const [mockupModalPoId, setMockupModalPoId] = useState<string | null>(null);
+  const [mockupForm, setMockupForm] = useState<{
+    designInkColors: string;
+    designPrintPosition: string;
+    designPrintAreaSize: string;
+    designNotes: string;
+    mockupStatus: MockupApprovalStatus;
+  }>({
+    designInkColors: '',
+    designPrintPosition: '',
+    designPrintAreaSize: '',
+    designNotes: '',
+    mockupStatus: 'draft_revision',
+  });
+  const [uploadingModalMockup, setUploadingModalMockup] = useState(false);
+  const [savingMockup, setSavingMockup] = useState(false);
   const [savingPo, setSavingPo] = useState(false);
   const [lightboxImage, setLightboxImage] = useState<{ fileName: string; dataUrl: string } | null>(
     null
@@ -109,11 +169,24 @@ export function PurchaseOrderView({
   const [quickFinanceApproved, setQuickFinanceApproved] = useState<boolean>(false);
   const [quickOwnerApproved, setQuickOwnerApproved] = useState<boolean>(false);
   const [quickReturned, setQuickReturned] = useState<boolean>(false);
+  const [quickMockupStatus, setQuickMockupStatus] = useState<MockupApprovalStatus>('draft_revision');
+  const [quickRepeatOrPlain, setQuickRepeatOrPlain] = useState<boolean>(false);
   const [quickPoStatus, setQuickPoStatus] = useState<PoStatus>('draft');
   const [quickPaymentStatus, setQuickPaymentStatus] = useState<PoPaymentStatus>('Belum Bayar');
   const [savingQuickStatus, setSavingQuickStatus] = useState<boolean>(false);
   const rowDesignInputRefs = useRef<Record<number, HTMLInputElement | null>>({});
+  const modalMockupInputRef = useRef<HTMLInputElement | null>(null);
   const brandPickerRef = useRef<HTMLDivElement | null>(null);
+
+  const detailPo = useMemo(
+    () => (detailPoId ? customerPos.find((p) => p.id === detailPoId) || null : null),
+    [detailPoId, customerPos]
+  );
+
+  const mockupModalPo = useMemo(
+    () => (mockupModalPoId ? customerPos.find((p) => p.id === mockupModalPoId) || null : null),
+    [mockupModalPoId, customerPos]
+  );
 
   const openQuickStatusModal = (po: CustomerPo) => {
     setQuickStatusPo(po);
@@ -122,99 +195,124 @@ export function PurchaseOrderView({
     setQuickFinanceApproved(Boolean(po.financeApproved));
     setQuickOwnerApproved(Boolean(po.ownerApproved));
     setQuickReturned(Boolean(po.returnedToPenawaran));
+    setQuickMockupStatus(resolveMockupStatus(po));
+    setQuickRepeatOrPlain(isRepeatOrPlainOrder(po));
     setQuickPoStatus(po.status || 'draft');
     setQuickPaymentStatus(po.paymentStatus || 'Belum Bayar');
   };
 
-  const handleSuperAdminPenawaranPreset = async (po: CustomerPo, preset: string) => {
-    const total = Math.max(0, Number(po.totalAmount) || 0);
-    const today = getTodayISO();
-
-    if (preset === 'custom_dp') {
-      openQuickStatusModal(po);
-      return;
+  const handleConvertToSalesOrder = async (po: CustomerPo) => {
+    if (convertingPoId) return;
+    setConvertingPoId(po.id);
+    try {
+      await convertPenawaranToSalesOrder(po.id);
+    } finally {
+      setConvertingPoId(null);
     }
+  };
 
-    if (preset === 'menunggu_dp') {
-      await updatePoQuickField(po.id, {
-        dpAmount: 0,
-        dpDate: '',
-        paymentStatus: 'Belum Bayar',
-        financeApproved: false,
-        ownerApproved: false,
-        returnedToPenawaran: false,
-        status: 'draft',
-      });
-      return;
+  const handleQuickFilmStatus = async (poId: string, next: FilmAfdukStatus) => {
+    if (updatingFilmPoId) return;
+    setUpdatingFilmPoId(poId);
+    try {
+      await updateFilmAfdukStatus({ poId }, next);
+    } finally {
+      setUpdatingFilmPoId(null);
     }
+  };
 
-    if (preset === 'acc_tanpa_dp') {
-      await updatePoQuickField(po.id, {
-        financeApproved: true,
-        ownerApproved: true,
-        returnedToPenawaran: false,
-        status: po.status === 'draft' ? 'confirmed' : po.status,
-      });
+  const openMockupModal = (po: CustomerPo) => {
+    setMockupModalPoId(po.id);
+    setMockupForm({
+      designInkColors: po.designInkColors || '',
+      designPrintPosition: po.designPrintPosition || '',
+      designPrintAreaSize: po.designPrintAreaSize || '',
+      designNotes: po.designNotes || '',
+      mockupStatus: resolveMockupStatus(po),
+    });
+  };
+
+  const handleModalMockupFilesChange = async (files: FileList | null) => {
+    if (!mockupModalPo || !canEditMockup || !files || files.length === 0) return;
+    setUploadingModalMockup(true);
+    try {
+      let uploadedCount = 0;
+      for (const file of Array.from(files)) {
+        if (!file.type.startsWith('image/')) continue;
+        const compressed = await compressDesignImage(file);
+        await uploadPraCetakMockupImage(mockupModalPo.id, {
+          itemIndex: 0,
+          fileName: compressed.fileName,
+          dataUrl: compressed.dataUrl,
+        });
+        uploadedCount += 1;
+      }
+      if (uploadedCount === 0) {
+        pushToast({
+          title: 'Format File Tidak Didukung',
+          description: 'Pilih file gambar (PNG, JPG, JPEG, atau WEBP).',
+          variant: 'warning',
+        });
+      }
+    } catch (error) {
       pushToast({
-        title: 'Masuk Sales Order (ACC Tanpa DP)',
-        description: `${po.poNumber} langsung dipindahkan ke menu Sales Order.`,
-        variant: 'success',
+        title: 'Gagal Mengunggah Mockup',
+        description: error instanceof Error ? error.message : 'Coba pilih gambar lain.',
+        variant: 'error',
       });
-      return;
+    } finally {
+      setUploadingModalMockup(false);
+      if (modalMockupInputRef.current) modalMockupInputRef.current.value = '';
     }
+  };
 
-    if (preset === 'dp_50') {
-      const half = Math.round(total * 0.5);
-      await updatePoQuickField(po.id, {
-        dpAmount: half,
-        dpDate: po.dpDate || today,
-        paymentStatus: half >= total && total > 0 ? 'Lunas' : 'DP Masuk',
-        financeApproved: true,
-        ownerApproved: true,
-        returnedToPenawaran: false,
-        status: po.status === 'draft' ? 'confirmed' : po.status,
+  const handleSaveMockupModal = async () => {
+    if (!mockupModalPo || !canEditMockup || savingMockup) return;
+    setSavingMockup(true);
+    try {
+      const rowImgs = designImagesByPoId[mockupModalPo.id] || [];
+      const mockupImgs = rowImgs.filter((img) => img.imageKind === 'mockup_final');
+      const primaryImg = mockupImgs[mockupImgs.length - 1] || rowImgs[0] || null;
+      await updatePoQuickField(mockupModalPo.id, {
+        designInkColors: mockupForm.designInkColors.trim(),
+        designPrintPosition: mockupForm.designPrintPosition.trim(),
+        designPrintAreaSize: mockupForm.designPrintAreaSize.trim(),
+        designNotes: mockupForm.designNotes.trim(),
+        mockupStatus: mockupForm.mockupStatus,
+        ...(primaryImg
+          ? {
+              finalMockupSnapshot: {
+                fileName: primaryImg.fileName,
+                dataUrl: primaryImg.dataUrl,
+                capturedAt: getTodayISO(),
+              },
+            }
+          : {}),
       });
-      pushToast({
-        title: 'DP 50% — Masuk Sales Order',
-        description: `${po.poNumber} (${formatIDR(half)}) sudah aktif di Sales Order.`,
-        variant: 'success',
-      });
-      return;
-    }
-
-    if (preset === 'lunas_100') {
-      await updatePoQuickField(po.id, {
-        dpAmount: total,
-        dpDate: po.dpDate || today,
-        paymentStatus: 'Lunas',
-        financeApproved: true,
-        ownerApproved: true,
-        returnedToPenawaran: false,
-        status: po.status === 'draft' ? 'confirmed' : po.status,
-      });
-      pushToast({
-        title: 'Lunas 100% — Masuk Sales Order',
-        description: `${po.poNumber} (${formatIDR(total)}) sudah aktif di Sales Order.`,
-        variant: 'success',
-      });
-      return;
-    }
-
-    if (preset === 'return_penawaran') {
-      await updatePoQuickField(po.id, {
-        returnedToPenawaran: true,
-        financeApproved: false,
-        ownerApproved: false,
-      });
+      setMockupModalPoId(null);
+    } finally {
+      setSavingMockup(false);
     }
   };
 
   const handleSaveQuickStatus = async (forceToSalesOrder = false) => {
     if (!quickStatusPo || savingQuickStatus) return;
+    const total = Math.max(0, Number(quickStatusPo.totalAmount) || 0);
+    const parsedDp = Math.max(0, Number(String(quickDpAmount).replace(/[^\d.]/g, '')) || 0);
+    const mockupReady = quickRepeatOrPlain || quickMockupStatus === 'acc_final';
+
+    if (forceToSalesOrder && !mockupReady) {
+      pushToast({
+        title: 'Konversi SO Ditolak — Mockup Belum ACC Final',
+        description:
+          'Pilih Status Mockup "ACC Mockup Final" atau centang "Repeat Order / Produk Polos" terlebih dahulu.',
+        variant: 'warning',
+      });
+      return;
+    }
+
     setSavingQuickStatus(true);
     try {
-      const total = Math.max(0, Number(quickStatusPo.totalAmount) || 0);
-      const parsedDp = Math.max(0, Number(String(quickDpAmount).replace(/[^\d.]/g, '')) || 0);
       const derivedPayment: PoPaymentStatus =
         isSuperAdmin && quickPaymentStatus === 'Lunas' && parsedDp === (Number(quickStatusPo.dpAmount) || 0)
           ? 'Lunas'
@@ -234,14 +332,32 @@ export function PurchaseOrderView({
         financeApproved: finalFinance,
         ownerApproved: finalOwner,
         returnedToPenawaran: finalReturned,
+        mockupStatus: quickMockupStatus,
+        designRepeatOrPlain: quickRepeatOrPlain,
+        poCategory: quickStatusPo.poCategory,
+        status: quickPoStatus,
       });
 
-      const finalPoStatus: PoStatus =
-        forceToSalesOrder && quickPoStatus === 'draft'
-          ? 'confirmed'
-          : preview.eligibleForSalesOrder && quickPoStatus === 'draft'
-          ? 'confirmed'
-          : quickPoStatus;
+      const autoAfterPay = computeAutoPoStatus(
+        {
+          ...quickStatusPo,
+          dpAmount: parsedDp,
+          paymentStatus: derivedPayment,
+          financeApproved: finalFinance,
+          ownerApproved: finalOwner,
+          returnedToPenawaran: finalReturned,
+          mockupStatus: quickMockupStatus,
+          designRepeatOrPlain: quickRepeatOrPlain,
+        },
+        deliveryOrders,
+        transactions,
+        purchasingOrders,
+        orders
+      );
+
+      const finalPoStatus: PoStatus = preview.eligibleForSalesOrder
+        ? autoAfterPay.mappedPoStatus
+        : 'draft';
 
       await updatePoQuickField(quickStatusPo.id, {
         dpAmount: parsedDp,
@@ -250,14 +366,28 @@ export function PurchaseOrderView({
         financeApproved: finalFinance,
         ownerApproved: finalOwner,
         returnedToPenawaran: finalReturned,
+        mockupStatus: quickMockupStatus,
+        designRepeatOrPlain: quickRepeatOrPlain,
         status: finalPoStatus,
       });
 
-      if (preview.eligibleForSalesOrder) {
+      if (!isPenawaran && autoAfterPay.mappedPoStatus === 'completed') {
+        pushToast({
+          title: 'Pelunasan Sisa Tagihan Berhasil',
+          description: `${quickStatusPo.poNumber} otomatis berstatus Completed.`,
+          variant: 'success',
+        });
+      } else if (isPenawaran && preview.eligibleForSalesOrder) {
         pushToast({
           title: 'Penawaran Masuk Sales Order',
-          description: `${quickStatusPo.poNumber} sekarang aktif di menu Sales Order.`,
+          description: `${quickStatusPo.poNumber} aktif di Sales Order.`,
           variant: 'success',
+        });
+      } else if (preview.dpEligibleForSalesOrder && !preview.mockupReadyForSalesOrder) {
+        pushToast({
+          title: 'DP Tersimpan — Menunggu ACC Mockup Final',
+          description: 'Ubah Status Mockup ke "ACC Mockup Final" (atau Repeat Order/Polos) agar masuk Sales Order.',
+          variant: 'info',
         });
       }
       setQuickStatusPo(null);
@@ -354,6 +484,7 @@ export function PurchaseOrderView({
 
   interface PoFormDesignDraft {
     id?: string;
+    imageKind?: 'sample' | 'mockup_final';
     fileName: string;
     dataUrl: string;
   }
@@ -371,6 +502,7 @@ export function PurchaseOrderView({
 
   const [poForm, setPoForm] = useState<{
     poNumber: string;
+    poCategory: PoCategory;
     orderType: PoOrderType;
     customerId: string;
     picName: string;
@@ -383,11 +515,18 @@ export function PurchaseOrderView({
     poDate: string;
     dueDate: string;
     designNotes: string;
+    designInkColors: string;
+    designPrintPosition: string;
+    designPrintAreaSize: string;
+    designRepeatOrPlain: boolean;
+    mockupStatus: MockupApprovalStatus;
+    mockupDrafts: PoFormDesignDraft[];
     status: PoStatus;
     financeApproved: boolean;
     ownerApproved: boolean;
   }>({
     poNumber: '',
+    poCategory: 'Cetak Datar',
     orderType: 'regular',
     customerId: '',
     picName: '',
@@ -398,7 +537,7 @@ export function PurchaseOrderView({
         itemId: '',
         qty: '',
         price: '',
-        poCategory: '',
+        poCategory: 'Cetak Datar',
         printSides: '',
         artikel: '',
         customItemName: '',
@@ -411,6 +550,12 @@ export function PurchaseOrderView({
     poDate: '',
     dueDate: '',
     designNotes: '',
+    designInkColors: '',
+    designPrintPosition: '',
+    designPrintAreaSize: '',
+    designRepeatOrPlain: false,
+    mockupStatus: 'draft_revision',
+    mockupDrafts: [],
     status: 'draft',
     financeApproved: false,
     ownerApproved: false,
@@ -423,6 +568,7 @@ export function PurchaseOrderView({
     setRowProductFilters([{ kategori: 'ALL', jenisProduk: 'ALL' }]);
     setPoForm({
       poNumber: buildDefaultDocumentNumber(customerPos.length, isPenawaran),
+      poCategory: 'Cetak Datar',
       orderType: 'regular',
       customerId: prefillCustomerId || '',
       picName: '',
@@ -433,7 +579,7 @@ export function PurchaseOrderView({
           itemId: '',
           qty: '',
           price: '',
-          poCategory: '',
+          poCategory: 'Cetak Datar',
           printSides: '',
           artikel: '',
           customItemName: '',
@@ -446,6 +592,12 @@ export function PurchaseOrderView({
       poDate: '',
       dueDate: '',
       designNotes: '',
+      designInkColors: '',
+      designPrintPosition: '',
+      designPrintAreaSize: '',
+      designRepeatOrPlain: false,
+      mockupStatus: 'draft_revision',
+      mockupDrafts: [],
       status: 'draft',
       financeApproved: false,
       ownerApproved: false,
@@ -475,22 +627,44 @@ export function PurchaseOrderView({
       })
     );
     const existingDesigns = designImagesByPoId[po.id] || [];
+    const headerMockups = existingDesigns
+      .filter((img) => img.imageKind === 'mockup_final')
+      .map((img) => ({
+        id: img.id,
+        imageKind: 'mockup_final' as const,
+        fileName: img.fileName,
+        dataUrl: img.dataUrl,
+      }));
+    const sampleDesigns = existingDesigns.filter((img) => img.imageKind !== 'mockup_final');
     const hasPerItemArtikel = po.items.some((x) => Boolean(x.artikel));
+    const resolvedCategory = (
+      PO_CATEGORIES.includes((po.poCategory || '') as PoCategory)
+        ? po.poCategory
+        : PO_CATEGORIES.includes((po.items[0]?.poCategory || '') as PoCategory)
+        ? po.items[0]?.poCategory
+        : po.orderType === 'makloon_masuk'
+        ? 'Makloon Datar'
+        : po.orderType === 'offset_printing'
+        ? 'Offset & Printing'
+        : 'Cetak Datar'
+    ) as PoCategory;
     setPoForm({
       poNumber: po.poNumber,
-      orderType: po.orderType === 'makloon_masuk' ? 'makloon_masuk' : 'regular',
+      poCategory: resolvedCategory,
+      orderType: deriveOrderTypeFromCategory(resolvedCategory),
       customerId: po.customerId,
       picName: po.picName || partnersById[po.customerId]?.name || '',
       brandName: po.brandName,
       salesId: po.salesId,
       items: po.items.map((i, idx) => {
-        const rowImages = existingDesigns
+        const rowImages = sampleDesigns
           .filter(
             (img) =>
               img.itemIndex === idx || (idx === 0 && typeof img.itemIndex !== 'number')
           )
           .map((img) => ({
             id: img.id,
+            imageKind: 'sample' as const,
             fileName: img.fileName,
             dataUrl: img.dataUrl,
           }));
@@ -498,7 +672,7 @@ export function PurchaseOrderView({
           itemId: i.itemId,
           qty: i.qty,
           price: i.price,
-          poCategory: i.poCategory || po.poCategory || '',
+          poCategory: resolvedCategory,
           printSides: i.printSides || '',
           artikel: i.artikel || (idx === 0 && !hasPerItemArtikel ? po.artikel || '' : ''),
           customItemName: i.customItemName || '',
@@ -511,6 +685,12 @@ export function PurchaseOrderView({
       poDate: po.poDate,
       dueDate: po.dueDate,
       designNotes: po.designNotes,
+      designInkColors: po.designInkColors || '',
+      designPrintPosition: po.designPrintPosition || '',
+      designPrintAreaSize: po.designPrintAreaSize || '',
+      designRepeatOrPlain: Boolean(po.designRepeatOrPlain),
+      mockupStatus: resolveMockupStatus(po),
+      mockupDrafts: headerMockups,
       status: po.status,
       financeApproved: Boolean(po.financeApproved),
       ownerApproved: Boolean(po.ownerApproved),
@@ -603,12 +783,15 @@ export function PurchaseOrderView({
         po,
         deliveryOrders,
         transactions,
-        purchasingOrders
+        purchasingOrders,
+        orders
       ).label.toLowerCase();
       const orderTypeLabel =
         po.orderType === 'makloon_masuk'
-          ? 'makloon masuk barang konsumen tanpa purchasing'
-          : 'order reguler bahan wjp';
+          ? 'makloon masuk'
+          : po.orderType === 'offset_printing'
+          ? 'offset printing'
+          : 'order reguler';
       const matchQ =
         !q ||
         po.poNumber.toLowerCase().includes(q) ||
@@ -639,6 +822,7 @@ export function PurchaseOrderView({
     deliveryOrders,
     transactions,
     purchasingOrders,
+    orders,
   ]);
 
   const pendingApprovalPos = useMemo(
@@ -653,9 +837,12 @@ export function PurchaseOrderView({
   const kpiSummary = useMemo(() => {
     const totalNilaiPo = filteredPos.reduce((sum, po) => sum + (po.totalAmount || 0), 0);
     const totalDpMasuk = filteredPos.reduce((sum, po) => sum + (po.dpAmount || 0), 0);
-    const activePoCount = filteredPos.filter((po) => po.status !== 'completed').length;
+    const activePoCount = filteredPos.filter((po) => {
+      const auto = computeAutoPoStatus(po, deliveryOrders, transactions, purchasingOrders, orders);
+      return auto.mappedPoStatus !== 'completed';
+    }).length;
     return { totalNilaiPo, totalDpMasuk, activePoCount };
-  }, [filteredPos]);
+  }, [filteredPos, deliveryOrders, transactions, purchasingOrders, orders]);
 
   const formTotal = poForm.items.reduce(
     (s, row) => s + (Number(row.qty) || 0) * (Number(row.price) || 0),
@@ -667,6 +854,10 @@ export function PurchaseOrderView({
     dpAmount: Number(poForm.dpAmount) || 0,
     financeApproved: poForm.financeApproved,
     ownerApproved: poForm.ownerApproved,
+    mockupStatus: poForm.mockupStatus,
+    designRepeatOrPlain: poForm.designRepeatOrPlain,
+    poCategory: (poForm.items[0]?.poCategory || 'Cetak Datar') as PoCategory,
+    status: poForm.status,
   });
   const selectedCustomer = partnersById[poForm.customerId];
   const selectedCustomerOutlets = selectedCustomer?.brandOutlets || [];
@@ -689,48 +880,27 @@ export function PurchaseOrderView({
   }, [brandDirectory, poForm.brandName]);
 
   return (
-    <div className="space-y-4">
+    <div className={isPenawaran ? 'space-y-4 font-penawaran' : 'space-y-4'}>
       {/* KPI Header Summary */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-xs">
-          <div className="text-[11px] font-bold tracking-wider uppercase text-slate-500">
-            {isPenawaran ? 'TOTAL NILAI PENAWARAN (ALL)' : 'TOTAL NILAI SALES ORDER (ALL)'}
-          </div>
-          <div className="text-2xl font-extrabold font-mono tabular-nums text-slate-900 mt-1">
-            {formatIDR(kpiSummary.totalNilaiPo)}
-          </div>
-          <div className="text-xs text-slate-500 mt-1">
-            {isPenawaran
-              ? 'Akumulasi seluruh nilai penawaran masuk'
-              : 'Akumulasi seluruh nilai Sales Order terkonfirmasi'}
-          </div>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-xs">
-          <div className="text-[11px] font-bold tracking-wider uppercase text-slate-500">
-            TOTAL DP MASUK
-          </div>
-          <div className="text-2xl font-extrabold font-mono tabular-nums text-emerald-700 mt-1">
-            {formatIDR(kpiSummary.totalDpMasuk)}
-          </div>
-          <div className="text-xs text-slate-500 mt-1">
-            Total uang muka konsumen terverifikasi
-          </div>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-xs">
-          <div className="text-[11px] font-bold tracking-wider uppercase text-slate-500">
-            {isPenawaran ? 'JUMLAH PENAWARAN AKTIF' : 'JUMLAH SALES ORDER AKTIF'}
-          </div>
-          <div className="text-2xl font-extrabold font-mono tabular-nums text-blue-700 mt-1">
-            {kpiSummary.activePoCount} {isPenawaran ? 'Penawaran Aktif' : 'Sales Order Aktif'}
-          </div>
-          <div className="text-xs text-slate-500 mt-1">
-            {isPenawaran
-              ? 'Penawaran dalam proses & persetujuan'
-              : 'Pesanan dalam pengerjaan & pengiriman'}
-          </div>
-        </div>
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+        <KpiCard
+          label={isPenawaran ? 'Total Nilai Penawaran' : 'Total Nilai Sales Order'}
+          value={formatIDR(kpiSummary.totalNilaiPo)}
+          tone="indigo"
+          icon={<FileText className="w-4 h-4" />}
+        />
+        <KpiCard
+          label="Total DP Masuk"
+          value={formatIDR(kpiSummary.totalDpMasuk)}
+          tone="emerald"
+          icon={<Wallet className="w-4 h-4" />}
+        />
+        <KpiCard
+          label={isPenawaran ? 'Penawaran Aktif' : 'Sales Order Aktif'}
+          value={`${formatNumber(kpiSummary.activePoCount)} ${isPenawaran ? 'Penawaran' : 'Sales Order'}`}
+          tone="blue"
+          icon={<CheckCircle2 className="w-4 h-4" />}
+        />
       </div>
 
       {/* Alert Persetujuan Finance & Owner untuk DP < 50% */}
@@ -829,7 +999,11 @@ export function PurchaseOrderView({
                 <th className="px-3 py-3 font-semibold whitespace-nowrap">Artikel</th>
                 <th className="px-3 py-3 font-semibold whitespace-nowrap">No. WhatsApp / Kontak</th>
                 <th className="px-3 py-3 font-semibold whitespace-nowrap">Kategori Order</th>
-                <th className="px-3 py-3 font-semibold whitespace-nowrap min-w-[230px]">
+                <th
+                  className={`px-3 py-3 font-semibold whitespace-nowrap ${
+                    isPenawaran ? 'min-w-[230px]' : 'min-w-[300px]'
+                  }`}
+                >
                   Produk / Jenis Kemasan
                 </th>
                 <th className="px-3 py-3 font-semibold text-right whitespace-nowrap">Qty (Pcs)</th>
@@ -837,30 +1011,37 @@ export function PurchaseOrderView({
                   Harga Satuan (Rp)
                 </th>
                 <th className="px-3 py-3 font-semibold text-right whitespace-nowrap">
-                  {isPenawaran ? 'Total Nilai Penawaran (Rp)' : 'Total Nilai PO (Rp)'}
+                  {isPenawaran ? 'Total Nilai Penawaran (Per Baris)' : 'Total Nilai PO (Per Baris)'}
+                </th>
+                <th className="px-3 py-3 font-semibold text-right whitespace-nowrap">
+                  {isPenawaran ? 'Total Penawaran Gabungan (Rp)' : 'Total PO Gabungan (Rp)'}
                 </th>
                 <th className="px-3 py-3 font-semibold text-right whitespace-nowrap">
                   Nominal DP (Rp)
                 </th>
                 <th className="px-3 py-3 font-semibold whitespace-nowrap">Tanggal DP Masuk</th>
                 <th className="px-3 py-3 font-semibold text-right whitespace-nowrap">
-                  Sisa Tagihan (Rp)
+                  Sisa Pembayaran (Rp)
                 </th>
                 <th className="px-3 py-3 font-semibold whitespace-nowrap">Estimasi Kirim</th>
                 {isPenawaran && (
                   <th className="px-3 py-3 font-semibold whitespace-nowrap">Status Penawaran</th>
                 )}
-                <th className="px-3 py-3 font-semibold whitespace-nowrap min-w-[180px]">
-                  Keterangan / Catatan Desain
+                <th className="px-3 py-3 font-semibold whitespace-nowrap min-w-[220px]">
+                  Mockup &amp; Spesifikasi Desain
                 </th>
-                <th className="px-3 py-3 font-semibold whitespace-nowrap">Status PO</th>
+                {!isPenawaran && (
+                  <th className="px-3 py-3 font-semibold whitespace-nowrap">
+                    Status PO &amp; Film / Afduk
+                  </th>
+                )}
                 <th className="px-3 py-3 font-semibold text-right whitespace-nowrap">Aksi</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200/80">
               {filteredPos.length === 0 ? (
                 <tr>
-                  <td colSpan={isPenawaran ? 20 : 19} className="px-6 py-12 text-center text-slate-500">
+                  <td colSpan={20} className="px-6 py-12 text-center text-slate-500">
                     {isPenawaran ? (
                       <>
                         <div className="font-semibold text-slate-700 mb-1">
@@ -888,15 +1069,17 @@ export function PurchaseOrderView({
                   const matchedOutlet = cust?.brandOutlets?.find(
                     (b) => b.brandName.toLowerCase() === (po.brandName || '').toLowerCase()
                   );
-                  const remaining = Math.max(0, (po.totalAmount || 0) - (po.dpAmount || 0));
                   const penawaranStatus = computePenawaranStatus(po);
                   const autoStatus = computeAutoPoStatus(
                     po,
                     deliveryOrders,
                     transactions,
-                    purchasingOrders
+                    purchasingOrders,
+                    orders
                   );
-                  const totalQty = po.items.reduce((s, row) => s + (row.qty || 0), 0);
+                  const remaining = isPenawaran
+                    ? Math.max(0, (po.totalAmount || 0) - (po.dpAmount || 0))
+                    : autoStatus.remainingPaymentAmount;
 
                   return (
                     <tr
@@ -910,7 +1093,11 @@ export function PurchaseOrderView({
                         <div>{po.poNumber}</div>
                         {po.orderType === 'makloon_masuk' ? (
                           <div className="mt-1 inline-flex items-center px-1.5 py-0.5 rounded bg-teal-50 border border-teal-200 text-teal-800 font-sans text-[10px] font-bold">
-                            Makloon Masuk · Tanpa Purchasing
+                            Makloon Masuk
+                          </div>
+                        ) : po.orderType === 'offset_printing' ? (
+                          <div className="mt-1 inline-flex items-center px-1.5 py-0.5 rounded bg-violet-50 border border-violet-200 text-violet-800 font-sans text-[10px] font-bold">
+                            Offset / Printing
                           </div>
                         ) : null}
                       </td>
@@ -1028,15 +1215,47 @@ export function PurchaseOrderView({
                       </td>
 
                       {/* Produk / Jenis Kemasan (Variatif ditarik dari Master Barang) */}
-                      <td className="px-3 py-2.5">
+                      <td
+                        className={`px-3 py-2.5 ${
+                          !isPenawaran ? 'whitespace-nowrap' : ''
+                        }`}
+                      >
                         <div className="space-y-1">
                           {po.items.map((entry, itemIdx) => {
                             const prod = entry.itemId ? itemsById[entry.itemId] : null;
+                            const displayName = prod
+                              ? prod.name
+                              : entry.customItemName || entry.itemId || '-';
+                            const fullTooltip = prod
+                              ? `${prod.name} (${prod.sku}${
+                                  prod.ukuran && prod.ukuran !== '-' ? ` · ${prod.ukuran}` : ''
+                                })${entry.printSides ? ` — ${entry.printSides}` : ''}`
+                              : `${displayName}${
+                                  entry.customItemName ? ' (LAINNYA · Input Manual)' : ''
+                                }${entry.printSides ? ` — ${entry.printSides}` : ''}`;
+
+                            if (!isPenawaran) {
+                              return (
+                                <div
+                                  key={itemIdx}
+                                  title={fullTooltip}
+                                  className="flex items-center gap-1.5 text-slate-800 leading-snug whitespace-nowrap"
+                                >
+                                  <span className="font-semibold whitespace-nowrap">
+                                    {displayName}
+                                  </span>
+                                  {entry.printSides && (
+                                    <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200 text-[10px] font-semibold leading-none whitespace-nowrap shrink-0">
+                                      {entry.printSides}
+                                    </span>
+                                  )}
+                                </div>
+                              );
+                            }
+
                             return (
                               <div key={itemIdx} className="text-slate-800 leading-snug">
-                                <span className="font-semibold">
-                                  {prod ? prod.name : entry.customItemName || entry.itemId || '-'}
-                                </span>
+                                <span className="font-semibold">{displayName}</span>
                                 {prod ? (
                                   <span className="text-[10px] text-slate-500 ml-1">
                                     ({prod.sku}
@@ -1062,30 +1281,36 @@ export function PurchaseOrderView({
                       <td className="px-3 py-2.5 text-right font-mono tabular-nums whitespace-nowrap">
                         <div className="space-y-1">
                           {po.items.map((entry, itemIdx) => (
-                            <div key={itemIdx} className="font-semibold text-slate-800">
+                            <div key={itemIdx} className="font-semibold text-slate-800 leading-snug">
                               {formatNumber(entry.qty)}
                             </div>
                           ))}
                         </div>
-                        {po.items.length > 1 && (
-                          <div className="text-[10px] text-blue-700 font-bold border-t border-slate-200 mt-1 pt-0.5">
-                            Total: {formatNumber(totalQty)}
-                          </div>
-                        )}
                       </td>
 
                       {/* Harga Satuan (Rp) per item */}
                       <td className="px-3 py-2.5 text-right font-mono tabular-nums whitespace-nowrap">
                         <div className="space-y-1">
                           {po.items.map((entry, itemIdx) => (
-                            <div key={itemIdx} className="text-slate-700">
+                            <div key={itemIdx} className="text-slate-700 leading-snug">
                               {formatIDR(entry.price)}
                             </div>
                           ))}
                         </div>
                       </td>
 
-                      {/* Total Nilai PO (Rp) */}
+                      {/* Total Nilai PO / Penawaran per baris */}
+                      <td className="px-3 py-2.5 text-right font-mono tabular-nums whitespace-nowrap">
+                        <div className="space-y-1">
+                          {po.items.map((entry, itemIdx) => (
+                            <div key={itemIdx} className="font-semibold text-slate-900 leading-snug">
+                              {formatIDR((Number(entry.qty) || 0) * (Number(entry.price) || 0))}
+                            </div>
+                          ))}
+                        </div>
+                      </td>
+
+                      {/* Total PO / Penawaran Gabungan (Rp) */}
                       <td className="px-3 py-2.5 text-right font-mono tabular-nums font-bold text-slate-900 whitespace-nowrap">
                         {formatIDR(po.totalAmount)}
                       </td>
@@ -1138,36 +1363,7 @@ export function PurchaseOrderView({
                               <Edit3 className="w-3 h-3 opacity-60 shrink-0" />
                             </button>
 
-                            {isSuperAdmin && (
-                              <div>
-                                <select
-                                  value={
-                                    penawaranStatus.returnedToPenawaran
-                                      ? 'return_penawaran'
-                                      : penawaranStatus.code === 'dp_lt_50_pending' ||
-                                        penawaranStatus.code === 'dp_lt_50_approved' ||
-                                        penawaranStatus.code === 'dp_gt_50'
-                                      ? 'custom_dp'
-                                      : penawaranStatus.code
-                                  }
-                                  onChange={(e) =>
-                                    void handleSuperAdminPenawaranPreset(po, e.target.value)
-                                  }
-                                  aria-label={`Ubah status penawaran ${po.poNumber}`}
-                                  className="w-full max-w-[195px] px-2 py-1 rounded-md border border-slate-300 bg-white text-[10px] font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
-                                >
-                                  <option value="menunggu_dp">Menunggu Bayar DP (0%)</option>
-                                  <option value="custom_dp">Input Nominal DP...</option>
-                                  <option value="dp_50">DP 50% → Masuk SO</option>
-                                  <option value="lunas_100">Lunas 100% → Masuk SO</option>
-                                  <option value="acc_tanpa_dp">ACC Tanpa DP → Masuk SO</option>
-                                  <option value="return_penawaran">Kembalikan ke Penawaran</option>
-                                </select>
-                              </div>
-                            )}
-
-                            {!isSuperAdmin &&
-                              penawaranStatus.code === 'menunggu_dp' &&
+                            {penawaranStatus.code === 'menunggu_dp' &&
                               !penawaranStatus.returnedToPenawaran && (
                                 <div>
                                   <button
@@ -1265,154 +1461,380 @@ export function PurchaseOrderView({
                               </div>
                             )}
 
-                            {penawaranStatus.eligibleForSalesOrder && (
+                            {penawaranStatus.eligibleForSalesOrder ? (
                               <div className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-700">
                                 <CheckCircle2 className="w-3 h-3" />
                                 Masuk Sales Order
+                              </div>
+                            ) : (
+                              <div className="space-y-1 pt-0.5">
+                                {penawaranStatus.dpEligibleForSalesOrder &&
+                                  !penawaranStatus.mockupReadyForSalesOrder && (
+                                    <div className="inline-flex items-center gap-1 text-[10px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded px-1.5 py-0.5">
+                                      <AlertTriangle className="w-3 h-3 shrink-0 text-amber-600" />
+                                      DP OK · Menunggu ACC Mockup
+                                    </div>
+                                  )}
+                                <button
+                                  type="button"
+                                  disabled={convertingPoId === po.id}
+                                  onClick={() => void handleConvertToSalesOrder(po)}
+                                  title={
+                                    !penawaranStatus.dpEligibleForSalesOrder
+                                      ? 'Syarat DP belum terpenuhi (DP ≥ 50% / Lunas / ACC Finance & Owner)'
+                                      : !penawaranStatus.mockupReadyForSalesOrder
+                                      ? 'Status Mockup harus ACC Mockup Final (kecuali Repeat Order / Produk Polos)'
+                                      : 'Konversi Penawaran ini ke Sales Order & salin Mockup Final'
+                                  }
+                                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[10px] font-bold transition-colors cursor-pointer disabled:opacity-50 ${
+                                    penawaranStatus.dpEligibleForSalesOrder &&
+                                    penawaranStatus.mockupReadyForSalesOrder
+                                      ? 'bg-emerald-600 text-white border-emerald-700 hover:bg-emerald-700'
+                                      : 'bg-slate-100 text-slate-600 border-slate-200 hover:bg-amber-50 hover:text-amber-800 hover:border-amber-200'
+                                  }`}
+                                >
+                                  <ArrowRight className="w-3 h-3 shrink-0" />
+                                  {convertingPoId === po.id
+                                    ? 'Memproses...'
+                                    : 'Konversi ke Sales Order'}
+                                </button>
                               </div>
                             )}
                           </div>
                         </td>
                       )}
 
-                      {/* Keterangan / Catatan Desain & Lampiran Gambar Sample per Produk */}
-                      <td className="px-3 py-2.5 text-slate-600 max-w-[260px]">
-                        {(designImagesByPoId[po.id] || []).length > 0 && (
-                          <div className="flex flex-wrap items-center gap-1.5 mb-1.5">
-                            {(designImagesByPoId[po.id] || []).map((img, imgIdx) => {
-                              const linkedEntry =
-                                typeof img.itemIndex === 'number'
-                                  ? po.items[img.itemIndex]
-                                  : undefined;
-                              const linkedProd = linkedEntry?.itemId
-                                ? itemsById[linkedEntry.itemId]
-                                : undefined;
-                              const prodLabel = linkedProd
-                                ? linkedProd.name
-                                : linkedEntry?.customItemName ||
-                                  (typeof img.itemIndex === 'number'
-                                    ? `Produk #${img.itemIndex + 1}`
-                                    : 'Desain');
-                              return (
-                                <button
-                                  key={img.id}
-                                  type="button"
-                                  onClick={() =>
-                                    setLightboxImage({
-                                      fileName: `${prodLabel} — ${img.fileName}`,
-                                      dataUrl: img.dataUrl,
-                                    })
-                                  }
-                                  className="group relative w-9 h-9 rounded-md overflow-hidden border border-slate-200 hover:border-blue-500 cursor-pointer shrink-0 bg-white"
-                                  title={`${prodLabel} · Gambar #${imgIdx + 1}: ${img.fileName}`}
-                                >
-                                  <img
-                                    src={img.dataUrl}
-                                    alt={img.fileName}
-                                    className="w-full h-full object-cover"
-                                  />
-                                  {typeof img.itemIndex === 'number' && po.items.length > 1 && (
-                                    <span className="absolute bottom-0 right-0 px-1 bg-slate-900/75 text-white text-[9px] font-mono leading-tight">
-                                      P{img.itemIndex + 1}
+                      {/* Mockup & Spesifikasi Desain (Tahap 1 di Penawaran / Salinan Final di SO) */}
+                      <td className="px-3 py-2.5 text-slate-600 max-w-[270px]">
+                        {(() => {
+                          const rowImgs = designImagesByPoId[po.id] || [];
+                          const primaryMockup = resolvePrimaryMockupImage(po, rowImgs);
+                          const mStatus = resolveMockupStatus(po);
+                          const repeatPlain = isRepeatOrPlainOrder(po);
+                          const specs = getDesignSpecsList(po);
+                          const mockupMeta = MOCKUP_STATUS_META[mStatus];
+
+                          return (
+                            <div className="space-y-1.5">
+                              {/* Status Mockup / Repeat Order */}
+                              <div className="flex flex-wrap items-center gap-1">
+                                {repeatPlain ? (
+                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-teal-50 border border-teal-200 text-teal-800 text-[10px] font-bold">
+                                    <CheckCircle2 className="w-2.5 h-2.5" />
+                                    Repeat Order / Polos
+                                  </span>
+                                ) : isPenawaran ? (
+                                  canEditMockup ? (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void updatePoQuickField(po.id, {
+                                          mockupStatus:
+                                            mStatus === 'acc_final' ? 'draft_revision' : 'acc_final',
+                                        })
+                                      }
+                                      title="Diisi Designer — klik untuk ubah status Mockup"
+                                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-bold cursor-pointer hover:brightness-95 ${mockupMeta.badgeClass}`}
+                                    >
+                                      {mStatus === 'acc_final' ? (
+                                        <CheckCircle2 className="w-2.5 h-2.5" />
+                                      ) : (
+                                        <Clock className="w-2.5 h-2.5" />
+                                      )}
+                                      {mockupMeta.label}
+                                    </button>
+                                  ) : (
+                                    <span
+                                      title="Diisi oleh Designer"
+                                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-bold ${mockupMeta.badgeClass}`}
+                                    >
+                                      {mStatus === 'acc_final' ? (
+                                        <CheckCircle2 className="w-2.5 h-2.5" />
+                                      ) : (
+                                        <Clock className="w-2.5 h-2.5" />
+                                      )}
+                                      {mockupMeta.label}
                                     </span>
+                                  )
+                                ) : (
+                                  <span
+                                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-bold ${mockupMeta.badgeClass}`}
+                                  >
+                                    <CheckCircle2 className="w-2.5 h-2.5" />
+                                    {primaryMockup ? 'Mockup Final' : mockupMeta.label}
+                                  </span>
+                                )}
+                              </div>
+
+                              {/* Thumbnails Mockup & Sample */}
+                              {(primaryMockup || rowImgs.length > 0) && (
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  {rowImgs.length > 0 ? (
+                                    rowImgs.slice(0, 4).map((img, imgIdx) => {
+                                      const isFinal = img.imageKind === 'mockup_final';
+                                      return (
+                                        <button
+                                          key={img.id}
+                                          type="button"
+                                          onClick={() =>
+                                            setLightboxImage({
+                                              fileName: `${po.poNumber} — ${
+                                                isFinal ? 'Mockup Final' : `Ref #${imgIdx + 1}`
+                                              }: ${img.fileName}`,
+                                              dataUrl: img.dataUrl,
+                                            })
+                                          }
+                                          className={`group relative w-9 h-9 rounded-md overflow-hidden border cursor-pointer shrink-0 bg-white ${
+                                            isFinal
+                                              ? 'border-emerald-400 ring-1 ring-emerald-200'
+                                              : 'border-slate-200 hover:border-blue-500'
+                                          }`}
+                                          title={`${isFinal ? 'Mockup Desain' : 'Sample'}: ${img.fileName}`}
+                                        >
+                                          <img
+                                            src={img.dataUrl}
+                                            alt={img.fileName}
+                                            className="w-full h-full object-cover"
+                                          />
+                                          {isFinal && (
+                                            <span className="absolute bottom-0 inset-x-0 bg-emerald-600/90 text-white text-[8px] font-bold text-center leading-tight">
+                                              MOCKUP
+                                            </span>
+                                          )}
+                                        </button>
+                                      );
+                                    })
+                                  ) : primaryMockup ? (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setLightboxImage({
+                                          fileName: `${po.poNumber} — Mockup Final: ${primaryMockup.fileName}`,
+                                          dataUrl: primaryMockup.dataUrl,
+                                        })
+                                      }
+                                      className="relative w-9 h-9 rounded-md overflow-hidden border border-emerald-400 ring-1 ring-emerald-200 cursor-pointer shrink-0 bg-white"
+                                      title={`Mockup Final: ${primaryMockup.fileName}`}
+                                    >
+                                      <img
+                                        src={primaryMockup.dataUrl}
+                                        alt={primaryMockup.fileName}
+                                        className="w-full h-full object-cover"
+                                      />
+                                      <span className="absolute bottom-0 inset-x-0 bg-emerald-600/90 text-white text-[8px] font-bold text-center leading-tight">
+                                        MOCKUP
+                                      </span>
+                                    </button>
+                                  ) : null}
+                                  {rowImgs.length > 4 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setDetailPoId(po.id)}
+                                      className="text-[10px] font-semibold text-blue-700 hover:underline cursor-pointer"
+                                    >
+                                      +{rowImgs.length - 4} lagi
+                                    </button>
+                                  )}
+                                </div>
+                              )}
+
+                              {/* Ringkasan Spesifikasi Desain */}
+                              {specs.length > 0 && (
+                                <div className="space-y-0.5 text-[10px] text-slate-600 leading-tight">
+                                  {specs.slice(0, 3).map((sp) => (
+                                    <div key={sp.label} className="truncate" title={`${sp.label}: ${sp.value}`}>
+                                      <span className="font-semibold text-slate-700">{sp.label}:</span>{' '}
+                                      {sp.value}
+                                    </div>
+                                  ))}
+                                  {specs.length > 3 && (
+                                    <div className="truncate text-slate-500" title={specs[3].value}>
+                                      {specs[3].value}
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+
+                              {/* Tombol Eksekusi Mockup & Spesifikasi Desain (Diisi Designer) */}
+                              <div className="pt-0.5">
+                                <button
+                                  type="button"
+                                  onClick={() => openMockupModal(po)}
+                                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[10px] font-bold transition-colors cursor-pointer ${
+                                    canEditMockup
+                                      ? primaryMockup || specs.length > 0
+                                        ? 'bg-indigo-50 border-indigo-200 text-indigo-700 hover:bg-indigo-100'
+                                        : 'bg-indigo-600 border-indigo-700 text-white hover:bg-indigo-700'
+                                      : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                                  }`}
+                                  title={
+                                    canEditMockup
+                                      ? 'Buka Mockup & Spesifikasi Desain (Diisi Designer)'
+                                      : 'Lihat Mockup & Spesifikasi Desain'
+                                  }
+                                >
+                                  {canEditMockup ? (
+                                    <>
+                                      <Palette className="w-3 h-3 shrink-0" />
+                                      {primaryMockup || specs.length > 0
+                                        ? 'Edit Mockup'
+                                        : 'Input Mockup'}
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Eye className="w-3 h-3 shrink-0" />
+                                      Lihat Mockup
+                                    </>
                                   )}
                                 </button>
-                              );
-                            })}
-                          </div>
-                        )}
-                        <div className="line-clamp-2" title={po.designNotes}>
-                          {po.designNotes ||
-                            ((designImagesByPoId[po.id] || []).length > 0 ? '' : '-')}
-                        </div>
+                              </div>
+                            </div>
+                          );
+                        })()}
                       </td>
 
-                      {/* Status PO Otomatis (+ Override Superadmin) */}
-                      <td className="px-3 py-2.5 whitespace-nowrap">
-                        <div className="space-y-1 min-w-[175px]">
-                          <button
-                            type="button"
-                            onClick={() => openQuickStatusModal(po)}
-                            title="Klik untuk ubah status & DP"
-                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-bold hover:brightness-95 cursor-pointer ${autoStatus.badgeClass}`}
-                          >
-                            <span>{autoStatus.label}</span>
-                            {isSuperAdmin && <Edit3 className="w-3 h-3 opacity-60 shrink-0" />}
-                          </button>
-                          {isSuperAdmin && (
-                            <div>
-                              <select
-                                value={po.status || 'draft'}
-                                onChange={(e) =>
-                                  void updatePoStatus(po.id, e.target.value as PoStatus)
-                                }
-                                aria-label={`Ubah status PO ${po.poNumber}`}
-                                className="w-full max-w-[170px] px-2 py-0.5 rounded-md border border-slate-200 bg-slate-50 text-[10px] font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
+                      {/* Status Sales Order Otomatis (In Production -> Shipped -> Completed) */}
+                      {!isPenawaran && (
+                        <td className="px-3 py-2.5 whitespace-nowrap">
+                          <div className="space-y-1.5 min-w-[235px]">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span
+                                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-bold ${autoStatus.badgeClass}`}
                               >
-                                <option value="draft">Draft (Penawaran)</option>
-                                <option value="confirmed">Confirmed (Sales Order)</option>
-                                <option value="in_production">In Production (Produksi)</option>
-                                <option value="shipped">Shipped (Dikirim)</option>
-                                <option value="completed">Completed (Selesai)</option>
-                              </select>
+                                {autoStatus.mappedPoStatus === 'completed' ? (
+                                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                                ) : autoStatus.mappedPoStatus === 'in_production' ? (
+                                  <Film className="w-3.5 h-3.5 shrink-0" />
+                                ) : null}
+                                <span>{autoStatus.label}</span>
+                              </span>
+
+                              {autoStatus.mappedPoStatus === 'shipped' && !autoStatus.isPaidInFull && (
+                                <button
+                                  type="button"
+                                  onClick={() => openQuickStatusModal(po)}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-600 text-white hover:bg-emerald-700 text-[10px] font-bold cursor-pointer"
+                                  title="Catat pelunasan sisa tagihan agar SO otomatis Completed"
+                                >
+                                  <Wallet className="w-3 h-3 shrink-0" />
+                                  Bayar Sisa
+                                </button>
+                              )}
                             </div>
-                          )}
-                          <div className="text-[10px] text-slate-500 font-mono">
-                            Kirim: {formatNumber(autoStatus.deliveredQty)} /{' '}
-                            {formatNumber(autoStatus.orderedQty)} Pcs
-                          </div>
-                          {autoStatus.titipGudangQty > 0 && (
-                            <div className="text-[10px] font-semibold text-purple-700">
-                              Titip Gudang Klien: {formatNumber(autoStatus.titipGudangQty)} Pcs
-                            </div>
-                          )}
-                          {autoStatus.isMakloonMasuk ? (
-                            <div className="text-[10px] space-y-0.5 pt-0.5 border-t border-slate-100">
-                              <div className="font-semibold text-teal-800">
-                                Tidak Perlu Purchasing Bahan
+
+                            {autoStatus.subLabel && (
+                              <div className="text-[10px] font-semibold text-slate-600">
+                                {autoStatus.subLabel}
                               </div>
-                              {autoStatus.customerMaterialReceived ? (
-                                <div className="font-semibold text-emerald-700">
-                                  Bahan Konsumen Diterima (HPP Rp0)
-                                  {po.customerMaterialQty ? ` · ${formatNumber(po.customerMaterialQty)} Pcs` : ''}
-                                </div>
-                              ) : (
-                                <div className="font-semibold text-amber-700">
-                                  Menunggu Terima Bahan Konsumen di Inventory
-                                </div>
-                              )}
-                              {autoStatus.jobOrderHpp > 0 && (
-                                <div className="font-mono text-slate-600">
-                                  HPP Subkon/SO: {formatIDR(autoStatus.jobOrderHpp)}
-                                </div>
-                              )}
+                            )}
+
+                            {/* 2 Tahap Produksi: Film Ready & Selesai Cetak */}
+                            <div className="flex flex-wrap items-center gap-1 text-[10px]">
+                              <span
+                                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border font-semibold ${
+                                  autoStatus.filmReady
+                                    ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                                    : 'bg-slate-50 border-slate-200 text-slate-500'
+                                }`}
+                              >
+                                {autoStatus.filmReady ? '✓' : '○'} Film Ready
+                              </span>
+                              <span
+                                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border font-semibold ${
+                                  autoStatus.printCompleted
+                                    ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                                    : 'bg-slate-50 border-slate-200 text-slate-500'
+                                }`}
+                              >
+                                {autoStatus.printCompleted ? '✓' : '○'} Selesai Cetak
+                              </span>
                             </div>
-                          ) : (
-                            (autoStatus.procurementReady || autoStatus.jobOrderHpp > 0) && (
+
+                            <div className="text-[10px] text-slate-500 font-mono">
+                              Kirim: {formatNumber(autoStatus.deliveredQty)} /{' '}
+                              {formatNumber(autoStatus.orderedQty)} Pcs
+                            </div>
+                            {autoStatus.titipGudangQty > 0 && (
+                              <div className="text-[10px] font-semibold text-purple-700">
+                                Titip Gudang Klien: {formatNumber(autoStatus.titipGudangQty)} Pcs
+                              </div>
+                            )}
+                            {autoStatus.isMakloonMasuk ? (
                               <div className="text-[10px] space-y-0.5 pt-0.5 border-t border-slate-100">
-                                {autoStatus.procurementReady ? (
+                                <div className="font-semibold text-teal-800">
+                                  Tidak Perlu Purchasing Bahan
+                                </div>
+                                {autoStatus.customerMaterialReceived ? (
                                   <div className="font-semibold text-emerald-700">
-                                    Bahan Baku Siap / Tiba
+                                    Bahan Konsumen Diterima (HPP Rp0)
+                                    {po.customerMaterialQty ? ` · ${formatNumber(po.customerMaterialQty)} Pcs` : ''}
                                   </div>
                                 ) : (
                                   <div className="font-semibold text-amber-700">
-                                    Pengadaan Bahan Job-Order
+                                    Menunggu Terima Bahan Konsumen di Inventory
                                   </div>
                                 )}
                                 {autoStatus.jobOrderHpp > 0 && (
                                   <div className="font-mono text-slate-600">
-                                    HPP SO: {formatIDR(autoStatus.jobOrderHpp)}
+                                    HPP Subkon/SO: {formatIDR(autoStatus.jobOrderHpp)}
                                   </div>
                                 )}
                               </div>
-                            )
-                          )}
-                        </div>
-                      </td>
+                            ) : (
+                              (autoStatus.procurementReady || autoStatus.jobOrderHpp > 0) && (
+                                <div className="text-[10px] space-y-0.5 pt-0.5 border-t border-slate-100">
+                                  {autoStatus.procurementReady ? (
+                                    <div className="font-semibold text-emerald-700">
+                                      Bahan Baku Siap / Tiba
+                                    </div>
+                                  ) : (
+                                    <div className="font-semibold text-amber-700">
+                                      Pengadaan Bahan Job-Order
+                                    </div>
+                                  )}
+                                  {autoStatus.jobOrderHpp > 0 && (
+                                    <div className="font-mono text-slate-600">
+                                      HPP SO: {formatIDR(autoStatus.jobOrderHpp)}
+                                    </div>
+                                  )}
+                                </div>
+                              )
+                            )}
+                            {/* Kontrol Cetak Film / Afduk 1-klik di Sales Order */}
+                            <div className="pt-1.5 mt-1 border-t border-slate-100 min-w-[235px]">
+                              <div className="text-[10px] font-bold text-slate-600 mb-1 flex items-center gap-1">
+                                <Film className="w-3 h-3 text-indigo-600" />
+                                Film / Afduk:
+                                <span className="text-slate-800">
+                                  {FILM_AFDUK_STATUS_META[resolveFilmAfdukStatus(po)].shortLabel}
+                                </span>
+                              </div>
+                              <FilmAfdukControl
+                                status={resolveFilmAfdukStatus(po)}
+                                busy={updatingFilmPoId === po.id}
+                                size="xs"
+                                onChange={(next) => handleQuickFilmStatus(po.id, next)}
+                              />
+                            </div>
+                          </div>
+                        </td>
+                      )}
 
                       {/* Aksi */}
                       <td className="px-3 py-2 text-right whitespace-nowrap">
                         <div className="inline-flex items-center justify-end gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setDetailPoId(po.id)}
+                            className="p-1.5 rounded-lg text-slate-600 hover:bg-indigo-50 hover:text-indigo-700 cursor-pointer"
+                            title={
+                              isPenawaran
+                                ? 'Lihat Detail Penawaran & Mockup'
+                                : 'Lihat Detail Sales Order, Mockup & Kontrol Film/Afduk'
+                            }
+                          >
+                            <Eye className="w-4 h-4" />
+                          </button>
                           {isPenawaran && (
                             <button
                               type="button"
@@ -1510,11 +1932,6 @@ export function PurchaseOrderView({
                     ? 'Buat Penawaran Baru'
                     : 'Input Sales Order Baru'}
                 </h3>
-                <p className="text-[11px] text-blue-100 mt-0.5">
-                  {isPenawaran
-                    ? 'Status Penawaran dihitung otomatis dari Total Penawaran & DP masuk; data produk otomatis terhubung dengan Master Barang.'
-                    : 'Detail pesanan Sales Order yang terhubung dengan Master Data & proses produksi.'}
-                </p>
               </div>
               <button
                 type="button"
@@ -1532,20 +1949,20 @@ export function PurchaseOrderView({
                 if (savingPo) return;
                 setSavingPo(true);
                 try {
-                  const normalizedItems = poForm.items.map((it) => {
-                    const isOffset = it.poCategory === 'Offset & Printing';
-                    return {
-                      itemId: isOffset ? '' : it.itemId,
-                      qty: Number(it.qty) || 0,
-                      price: Number(it.price) || 0,
-                      ...(it.poCategory ? { poCategory: it.poCategory } : {}),
-                      ...(it.printSides ? { printSides: it.printSides } : {}),
-                      ...(it.artikel.trim() ? { artikel: it.artikel.trim() } : {}),
-                      ...(isOffset && it.customItemName.trim()
-                        ? { customItemName: it.customItemName.trim() }
-                        : {}),
-                    };
-                  });
+                  const selectedCategory = poForm.poCategory;
+                  const derivedOrderType = deriveOrderTypeFromCategory(selectedCategory);
+                  const isOffsetOrder = selectedCategory === 'Offset & Printing';
+                  const normalizedItems = poForm.items.map((it) => ({
+                    itemId: isOffsetOrder ? '' : it.itemId,
+                    qty: Number(it.qty) || 0,
+                    price: Number(it.price) || 0,
+                    poCategory: selectedCategory,
+                    ...(it.printSides ? { printSides: it.printSides } : {}),
+                    ...(it.artikel.trim() ? { artikel: it.artikel.trim() } : {}),
+                    ...(isOffsetOrder && it.customItemName.trim()
+                      ? { customItemName: it.customItemName.trim() }
+                      : {}),
+                  }));
                   const dpVal = Number(poForm.dpAmount) || 0;
                   const resolvedPayStatus: PoPaymentStatus = isPenawaran
                     ? dpVal >= formTotal && formTotal > 0
@@ -1568,29 +1985,42 @@ export function PurchaseOrderView({
                     dpAmount: dpVal,
                     financeApproved: poForm.financeApproved,
                     ownerApproved: poForm.ownerApproved,
+                    mockupStatus: poForm.mockupStatus,
+                    designRepeatOrPlain: poForm.designRepeatOrPlain,
+                    poCategory: selectedCategory,
+                    status: editingPo ? editingPo.status : 'draft',
                   });
 
-                  const allRowDesignDrafts = poForm.items.flatMap((row, rowIdx) =>
-                    row.designDrafts.map((d) => ({
-                      id: d.id,
-                      itemIndex: rowIdx,
-                      ...(row.itemId ? { itemId: row.itemId } : {}),
-                      fileName: d.fileName,
-                      dataUrl: d.dataUrl,
-                    }))
-                  );
+                  const allRowDesignDrafts = [
+                    ...poForm.mockupDrafts.map((m) => ({
+                      id: m.id,
+                      imageKind: 'mockup_final' as const,
+                      fileName: m.fileName,
+                      dataUrl: m.dataUrl,
+                    })),
+                    ...poForm.items.flatMap((row, rowIdx) =>
+                      row.designDrafts.map((d) => ({
+                        id: d.id,
+                        itemIndex: rowIdx,
+                        ...(row.itemId ? { itemId: row.itemId } : {}),
+                        imageKind: 'sample' as const,
+                        fileName: d.fileName,
+                        dataUrl: d.dataUrl,
+                      }))
+                    ),
+                  ];
 
                   await saveCustomerPo(
                     {
                       poNumber: poForm.poNumber,
-                      orderType: poForm.orderType,
-                      requiresPurchasing: poForm.orderType !== 'makloon_masuk',
+                      orderType: derivedOrderType,
+                      requiresPurchasing: derivedOrderType !== 'makloon_masuk',
                       customerId: poForm.customerId,
                       picName: poForm.picName,
                       brandName: poForm.brandName,
                       artikel: combinedArtikel,
                       salesId: poForm.salesId,
-                      poCategory: (normalizedItems[0]?.poCategory || 'Cetak Datar') as PoCategory,
+                      poCategory: selectedCategory,
                       items: normalizedItems,
                       totalAmount: formTotal,
                       dpAmount: dpVal,
@@ -1599,6 +2029,11 @@ export function PurchaseOrderView({
                       poDate: poForm.poDate,
                       dueDate: poForm.dueDate,
                       designNotes: poForm.designNotes,
+                      designInkColors: poForm.designInkColors,
+                      designPrintPosition: poForm.designPrintPosition,
+                      designPrintAreaSize: poForm.designPrintAreaSize,
+                      designRepeatOrPlain: poForm.designRepeatOrPlain,
+                      mockupStatus: poForm.mockupStatus,
                       status: editingPo ? editingPo.status : 'draft',
                       financeApproved: poForm.financeApproved,
                       ownerApproved: poForm.ownerApproved,
@@ -1614,6 +2049,17 @@ export function PurchaseOrderView({
                       description: `DP ${submitStatus.dpPercent}% (< 50%). Penawaran membutuhkan persetujuan Finance dan Owner sebelum masuk ke Sales Order.`,
                       variant: 'warning',
                     });
+                  } else if (
+                    isPenawaran &&
+                    submitStatus.dpEligibleForSalesOrder &&
+                    !submitStatus.mockupReadyForSalesOrder
+                  ) {
+                    pushToast({
+                      title: 'Tersimpan di Penawaran — Menunggu ACC Mockup Final',
+                      description:
+                        'Pembayaran DP sudah valid. Ubah Status Mockup ke "ACC Mockup Final" (atau centang Repeat Order/Polos) untuk konversi ke Sales Order.',
+                      variant: 'info',
+                    });
                   }
                   setModalOpen(false);
                 } finally {
@@ -1622,67 +2068,97 @@ export function PurchaseOrderView({
               }}
             >
               <div className="flex-1 min-h-0 overflow-y-auto px-6 py-4 space-y-4">
-                {/* Jenis Order: Order Reguler vs Makloon Masuk */}
+                {/* Form Isian CS: Jenis Order & Repeat Order */}
                 <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-2.5">
-                  <label className="block font-bold text-slate-800">
-                    Jenis Order / Sumber Bahan Baku
-                  </label>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    <label
-                      className={`flex items-start gap-2.5 p-2.5 rounded-lg border cursor-pointer transition-colors ${
-                        poForm.orderType === 'regular'
-                          ? 'bg-blue-50 border-blue-400 text-blue-950'
-                          : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-                      }`}
-                    >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="font-bold text-slate-800">Jenis Order</label>
+                    <label className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-slate-800 font-semibold text-[11px] cursor-pointer hover:bg-teal-50 hover:border-teal-300">
                       <input
-                        type="radio"
-                        name="poOrderType"
-                        value="regular"
-                        checked={poForm.orderType === 'regular'}
-                        onChange={() => setPoForm({ ...poForm, orderType: 'regular' })}
-                        className="mt-0.5 text-blue-600 focus:ring-blue-500"
+                        type="checkbox"
+                        checked={poForm.designRepeatOrPlain}
+                        onChange={(e) =>
+                          setPoForm((prev) => ({
+                            ...prev,
+                            designRepeatOrPlain: e.target.checked,
+                          }))
+                        }
+                        className="w-3.5 h-3.5 rounded border-slate-300 text-teal-600 focus:ring-teal-500 cursor-pointer"
                       />
-                      <div>
-                        <div className="font-bold">Order Reguler (Bahan dari WJP)</div>
-                        <div className="text-[11px] opacity-80">
-                          Pengadaan bahan baku melalui modul Purchasing / stok gudang WJP.
-                        </div>
-                      </div>
-                    </label>
-
-                    <label
-                      className={`flex items-start gap-2.5 p-2.5 rounded-lg border cursor-pointer transition-colors ${
-                        poForm.orderType === 'makloon_masuk'
-                          ? 'bg-teal-50 border-teal-400 text-teal-950'
-                          : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-                      }`}
-                    >
-                      <input
-                        type="radio"
-                        name="poOrderType"
-                        value="makloon_masuk"
-                        checked={poForm.orderType === 'makloon_masuk'}
-                        onChange={() => setPoForm({ ...poForm, orderType: 'makloon_masuk' })}
-                        className="mt-0.5 text-teal-600 focus:ring-teal-500"
-                      />
-                      <div>
-                        <div className="font-bold">
-                          Makloon Masuk (Barang Konsumen Dicetak di WJP)
-                        </div>
-                        <div className="text-[11px] opacity-80">
-                          Tidak memerlukan Purchasing bahan baku · Bahan titipan dicatat di Inventory (HPP Rp0).
-                        </div>
-                      </div>
+                      <span>Repeat Order (Desain Lama) / Produk Polos</span>
                     </label>
                   </div>
-
-                  {poForm.orderType === 'makloon_masuk' && (
-                    <div className="bg-teal-100/70 border border-teal-300 rounded-lg px-3 py-2 text-[11px] text-teal-950 font-medium">
-                      SO ini ditandai <strong>Tidak Memerlukan Purchasing Bahan Baku</strong>. Silakan gunakan tombol{' '}
-                      <strong>&quot;Terima Bahan Konsumen ke Gudang&quot;</strong> di modul Inventory untuk mencatat stok titipan konsumen bernilai <strong>HPP Rp0</strong> sebelum lanjut ke proses Mockup &amp; SPK.
-                    </div>
-                  )}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {PO_CATEGORIES.map((cat) => {
+                      const active = poForm.poCategory === cat;
+                      const activeTone =
+                        cat === 'Makloon Datar' || cat === 'Makloon Silinder'
+                          ? 'bg-teal-50 border-teal-400 text-teal-950'
+                          : cat === 'Offset & Printing'
+                          ? 'bg-violet-50 border-violet-400 text-violet-950'
+                          : cat === 'Retail (Polos)'
+                          ? 'bg-emerald-50 border-emerald-400 text-emerald-950'
+                          : cat === 'Sample'
+                          ? 'bg-amber-50 border-amber-400 text-amber-950'
+                          : 'bg-blue-50 border-blue-400 text-blue-950';
+                      const radioTone =
+                        cat === 'Makloon Datar' || cat === 'Makloon Silinder'
+                          ? 'text-teal-600 focus:ring-teal-500'
+                          : cat === 'Offset & Printing'
+                          ? 'text-violet-600 focus:ring-violet-500'
+                          : cat === 'Retail (Polos)'
+                          ? 'text-emerald-600 focus:ring-emerald-500'
+                          : cat === 'Sample'
+                          ? 'text-amber-600 focus:ring-amber-500'
+                          : 'text-blue-600 focus:ring-blue-500';
+                      return (
+                        <label
+                          key={cat}
+                          className={`flex items-center gap-2 px-3 py-2 rounded-lg border cursor-pointer transition-colors ${
+                            active
+                              ? activeTone
+                              : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          <input
+                            type="radio"
+                            name="poJenisOrder"
+                            value={cat}
+                            checked={active}
+                            onChange={() => {
+                              const nextOffset = cat === 'Offset & Printing';
+                              const wasOffset = poForm.poCategory === 'Offset & Printing';
+                              setPoForm((prev) => ({
+                                ...prev,
+                                poCategory: cat,
+                                orderType: deriveOrderTypeFromCategory(cat),
+                                ...(cat === 'Retail (Polos)' ? { designRepeatOrPlain: true } : {}),
+                                items: prev.items.map((row) => ({
+                                  ...row,
+                                  poCategory: cat,
+                                  ...(nextOffset
+                                    ? { itemId: '' }
+                                    : wasOffset
+                                    ? { customItemName: '' }
+                                    : {}),
+                                })),
+                              }));
+                              if (nextOffset) {
+                                setRowProductFilters((prev) =>
+                                  prev.map(() => ({ kategori: 'LAINNYA', jenisProduk: 'LAINNYA' }))
+                                );
+                              } else if (wasOffset) {
+                                setRowProductFilters((prev) =>
+                                  prev.map(() => ({ kategori: 'ALL', jenisProduk: 'ALL' }))
+                                );
+                              }
+                            }}
+                            className={`shrink-0 ${radioTone}`}
+                          />
+                          <span className="font-bold text-[11px] leading-tight">{cat}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
                 </div>
 
                 {/* Baris 1: No. Penawaran / PO, Tanggal, Estimasi Kirim */}
@@ -1887,7 +2363,7 @@ export function PurchaseOrderView({
                         Produk Dipesan
                       </label>
                       <span className="text-[11px] text-slate-500">
-                        Pilih Kategori Order → Kategori Barang → Jenis Barang → Nama Barang dari Master Barang.
+                        Pilih Kategori Barang → Jenis Barang → Nama Barang dari Master Barang.
                       </span>
                     </div>
                     <div className="flex items-center gap-2">
@@ -1901,9 +2377,12 @@ export function PurchaseOrderView({
                       <button
                         type="button"
                         onClick={() => {
+                          const isOffset = poForm.poCategory === 'Offset & Printing';
                           setRowProductFilters((prev) => [
                             ...prev,
-                            { kategori: 'ALL', jenisProduk: 'ALL' },
+                            isOffset
+                              ? { kategori: 'LAINNYA', jenisProduk: 'LAINNYA' }
+                              : { kategori: 'ALL', jenisProduk: 'ALL' },
                           ]);
                           setPoForm({
                             ...poForm,
@@ -1913,7 +2392,7 @@ export function PurchaseOrderView({
                                 itemId: '',
                                 qty: '',
                                 price: '',
-                                poCategory: '',
+                                poCategory: poForm.poCategory,
                                 printSides: '',
                                 artikel: '',
                                 customItemName: '',
@@ -1969,65 +2448,15 @@ export function PurchaseOrderView({
                           : rowFilteredProducts;
 
                       const lineSubtotal = (Number(row.qty) || 0) * (Number(row.price) || 0);
-                      const isOffsetPrinting = row.poCategory === 'Offset & Printing';
+                      const isOffsetPrinting = poForm.poCategory === 'Offset & Printing';
 
                       return (
                         <div
                           key={idx}
                           className="bg-slate-50/80 border border-slate-200 rounded-xl p-3 space-y-2.5"
                         >
-                          {/* Baris Cascading Dropdown: Kategori Order -> Kategori Barang -> Jenis Barang -> Nama Barang */}
+                          {/* Baris Cascading Dropdown: Kategori Barang -> Jenis Barang -> Nama Barang */}
                           <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
-                            <div className="sm:col-span-3">
-                              <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                                Kategori Order
-                              </label>
-                              <select
-                                required
-                                value={row.poCategory}
-                                onChange={(e) => {
-                                  const nextCat = e.target.value as PoCategory | '';
-                                  const nextOffset = nextCat === 'Offset & Printing';
-                                  const wasOffset = row.poCategory === 'Offset & Printing';
-                                  const next = [...poForm.items];
-                                  next[idx] = {
-                                    ...next[idx],
-                                    poCategory: nextCat,
-                                    ...(nextOffset
-                                      ? { itemId: '' }
-                                      : wasOffset
-                                      ? { customItemName: '' }
-                                      : {}),
-                                  };
-                                  setPoForm({ ...poForm, items: next });
-                                  if (nextOffset) {
-                                    setRowProductFilters((prev) => {
-                                      const nextFilters = [...prev];
-                                      nextFilters[idx] = {
-                                        kategori: 'LAINNYA',
-                                        jenisProduk: 'LAINNYA',
-                                      };
-                                      return nextFilters;
-                                    });
-                                  } else if (wasOffset) {
-                                    setRowProductFilters((prev) => {
-                                      const nextFilters = [...prev];
-                                      nextFilters[idx] = { kategori: 'ALL', jenisProduk: 'ALL' };
-                                      return nextFilters;
-                                    });
-                                  }
-                                }}
-                                className="w-full px-2.5 py-2 border border-slate-200 rounded-lg bg-white text-xs font-semibold text-slate-800"
-                              >
-                                <option value="">-- Pilih Kategori Order --</option>
-                                {PO_CATEGORIES.map((cat) => (
-                                  <option key={cat} value={cat}>
-                                    {cat}
-                                  </option>
-                                ))}
-                              </select>
-                            </div>
-
                             <div className="sm:col-span-3">
                               <label className="block text-[11px] font-semibold text-slate-600 mb-1">
                                 Kategori Barang
@@ -2135,7 +2564,7 @@ export function PurchaseOrderView({
                               )}
                             </div>
 
-                            <div className="sm:col-span-3">
+                            <div className="sm:col-span-6">
                               <label className="block text-[11px] font-semibold text-slate-600 mb-1">
                                 {isOffsetPrinting
                                   ? 'Nama Barang (Input Manual)'
@@ -2557,19 +2986,6 @@ export function PurchaseOrderView({
                     </div>
                   </div>
                 )}
-
-                {/* Baris 5: Keterangan / Catatan Desain */}
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Keterangan / Catatan Desain
-                  </label>
-                  <input
-                    value={poForm.designNotes}
-                    onChange={(e) => setPoForm({ ...poForm, designNotes: e.target.value })}
-                    placeholder="Contoh: Cetak 2 warna Pantone, posisi logo tengah, finishing laminasi doff"
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg"
-                  />
-                </div>
               </div>
 
               {/* Footer Modal Pinned */}
@@ -2644,6 +3060,440 @@ export function PurchaseOrderView({
           </div>
         </div>
       )}
+      {/* Modal: Detail Penawaran / Sales Order (Tahap 1 Mockup & Tahap 2 Film/Afduk) */}
+      {detailPo && (() => {
+        const cust = partnersById[detailPo.customerId];
+        const cs = detailPo.salesId ? employeesById[detailPo.salesId] : undefined;
+        const pStatus = computePenawaranStatus(detailPo);
+        const mStatus = resolveMockupStatus(detailPo);
+        const mMeta = MOCKUP_STATUS_META[mStatus];
+        const repeatPlain = isRepeatOrPlainOrder(detailPo);
+        const allImgs = designImagesByPoId[detailPo.id] || [];
+        const primaryMockup = resolvePrimaryMockupImage(detailPo, allImgs);
+        const filmStatus = resolveFilmAfdukStatus(detailPo);
+        const sisa = Math.max(0, (Number(detailPo.totalAmount) || 0) - (Number(detailPo.dpAmount) || 0));
+
+        return (
+          <div
+            className="fixed inset-0 z-[54] bg-slate-900/55 flex items-center justify-center p-3 sm:p-4"
+            onClick={() => setDetailPoId(null)}
+          >
+            <div
+              className="bg-white border border-slate-200 rounded-2xl max-w-3xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-5 py-3.5 bg-[#123b5d] text-white flex items-center justify-between gap-3 shrink-0">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-sm font-bold truncate">
+                      {isPenawaran ? 'Detail Penawaran' : 'Detail Sales Order'} — {detailPo.poNumber}
+                    </h3>
+                    <span className="px-2 py-0.5 rounded bg-white/15 text-[10px] font-semibold">
+                      {detailPo.brandName || cust?.name || '-'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-blue-100 truncate mt-0.5">
+                    PIC: {detailPo.picName || cust?.name || '-'} · CS: {cs?.name || '-'} · Estimasi Kirim:{' '}
+                    {formatDateID(detailPo.dueDate)}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDetailPoId(null)}
+                  className="p-1.5 text-blue-100 hover:text-white hover:bg-white/10 rounded-lg cursor-pointer"
+                  aria-label="Tutup detail"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="flex-1 min-h-0 overflow-y-auto p-5 space-y-4 text-xs">
+                {/* Ringkasan Nilai & DP */}
+                <div className="grid grid-cols-3 gap-2.5">
+                  <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 px-3 py-2">
+                    <div className="text-[10px] font-semibold text-indigo-700">Total Nilai</div>
+                    <div className="font-mono font-bold text-indigo-950 text-sm tabular-nums">
+                      {formatIDR(detailPo.totalAmount || 0)}
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2">
+                    <div className="text-[10px] font-semibold text-emerald-700">
+                      DP Masuk ({pStatus.dpPercent}%)
+                    </div>
+                    <div className="font-mono font-bold text-emerald-950 text-sm tabular-nums">
+                      {formatIDR(detailPo.dpAmount || 0)}
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-rose-200 bg-rose-50/70 px-3 py-2">
+                    <div className="text-[10px] font-semibold text-rose-700">Sisa Tagihan</div>
+                    <div className="font-mono font-bold text-rose-950 text-sm tabular-nums">
+                      {formatIDR(sisa)}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Daftar Produk */}
+                <div className="border border-slate-200 rounded-xl overflow-hidden">
+                  <div className="px-3.5 py-2 bg-slate-50 border-b border-slate-200 font-bold text-slate-700 text-[11px]">
+                    Item Produk ({detailPo.items.length})
+                  </div>
+                  <div className="divide-y divide-slate-100">
+                    {detailPo.items.map((row, idx) => {
+                      const prod = row.itemId ? itemsById[row.itemId] : undefined;
+                      return (
+                        <div key={idx} className="px-3.5 py-2 flex items-center justify-between gap-3">
+                          <div className="min-w-0">
+                            <div className="font-semibold text-slate-900 truncate">
+                              #{idx + 1} · {prod ? prod.name : row.customItemName || 'Produk Custom'}
+                            </div>
+                            <div className="text-[10px] text-slate-500">
+                              {row.poCategory || detailPo.poCategory}
+                              {row.printSides ? ` · ${row.printSides}` : ''}
+                              {row.artikel ? ` · Artikel: ${row.artikel}` : ''}
+                            </div>
+                          </div>
+                          <div className="text-right font-mono tabular-nums shrink-0">
+                            <div className="font-bold text-slate-900">
+                              {formatNumber(row.qty)} {prod?.unit || 'Pcs'}
+                            </div>
+                            <div className="text-[10px] text-slate-500">
+                              @ {formatIDR(row.price)}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Bagian Mockup & Spesifikasi Desain */}
+                <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-bold text-indigo-950 flex flex-wrap items-center gap-2">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Palette className="w-4 h-4 text-indigo-600" />
+                        {isPenawaran
+                          ? 'Mockup & Spesifikasi Desain'
+                          : 'Mockup Final & Spesifikasi Desain'}
+                      </span>
+                      {isPenawaran && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-violet-100 border border-violet-200 text-violet-800 text-[10px] font-bold">
+                          {!canEditMockup && <Lock className="w-2.5 h-2.5" />}
+                          Diisi Designer
+                        </span>
+                      )}
+                    </div>
+                    {repeatPlain ? (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-teal-50 border border-teal-200 text-teal-800 text-[10px] font-bold">
+                        <CheckCircle2 className="w-3 h-3" />
+                        Repeat Order (Desain Lama) / Produk Polos
+                      </span>
+                    ) : (
+                      <span
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-bold ${mMeta.badgeClass}`}
+                      >
+                        {mStatus === 'acc_final' ? (
+                          <CheckCircle2 className="w-3 h-3" />
+                        ) : (
+                          <Clock className="w-3 h-3" />
+                        )}
+                        {mMeta.label}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5 items-start">
+                    {/* Preview Gambar Mockup */}
+                    <div className="md:col-span-5 space-y-2">
+                      {primaryMockup ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setLightboxImage({
+                              fileName: `${detailPo.poNumber} — ${primaryMockup.fileName}`,
+                              dataUrl: primaryMockup.dataUrl,
+                            })
+                          }
+                          className="w-full rounded-xl border border-slate-200 bg-white overflow-hidden hover:ring-2 hover:ring-indigo-500 cursor-pointer block"
+                          title="Klik untuk memperbesar gambar mockup"
+                        >
+                          <img
+                            src={primaryMockup.dataUrl}
+                            alt={primaryMockup.fileName}
+                            className="w-full h-44 object-contain bg-slate-50"
+                          />
+                          <div className="px-2.5 py-1.5 border-t border-slate-100 text-[10px] text-slate-600 truncate text-left">
+                            {primaryMockup.fileName}
+                          </div>
+                        </button>
+                      ) : (
+                        <div className="h-36 rounded-xl border border-dashed border-slate-300 bg-white flex items-center justify-center p-4 text-center text-[11px] text-slate-500">
+                          {repeatPlain
+                            ? 'Repeat Order (Desain Lama) / Produk Polos — tidak wajib mockup baru.'
+                            : 'Belum ada gambar mockup diunggah. Klik "Edit" untuk upload mockup.'}
+                        </div>
+                      )}
+                      {allImgs.length > 1 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {allImgs.map((img) => (
+                            <button
+                              key={img.id}
+                              type="button"
+                              onClick={() =>
+                                setLightboxImage({
+                                  fileName: `${detailPo.poNumber} — ${img.fileName}`,
+                                  dataUrl: img.dataUrl,
+                                })
+                              }
+                              className="w-11 h-11 rounded-lg border border-slate-200 overflow-hidden bg-white hover:border-indigo-500 cursor-pointer"
+                            >
+                              <img
+                                src={img.dataUrl}
+                                alt={img.fileName}
+                                className="w-full h-full object-cover"
+                              />
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Grid Spesifikasi */}
+                    <div className="md:col-span-7 bg-white border border-slate-200 rounded-xl p-3 space-y-2">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div>
+                          <div className="text-[10px] font-semibold text-slate-500">Warna Tinta</div>
+                          <div className="font-semibold text-slate-900 mt-0.5">
+                            {detailPo.designInkColors || '-'}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] font-semibold text-slate-500">
+                            Sisi / Posisi Cetak
+                          </div>
+                          <div className="font-semibold text-slate-900 mt-0.5">
+                            {detailPo.designPrintPosition ||
+                              detailPo.items.map((i) => i.printSides).filter(Boolean).join(', ') ||
+                              '-'}
+                          </div>
+                        </div>
+                        <div className="sm:col-span-2">
+                          <div className="text-[10px] font-semibold text-slate-500">
+                            Ukuran Area Cetak
+                          </div>
+                          <div className="font-semibold text-slate-900 mt-0.5">
+                            {detailPo.designPrintAreaSize || '-'}
+                          </div>
+                        </div>
+                        <div className="sm:col-span-2 pt-1 border-t border-slate-100">
+                          <div className="text-[10px] font-semibold text-slate-500">
+                            Catatan Desain
+                          </div>
+                          <div className="text-slate-800 mt-0.5 leading-relaxed">
+                            {detailPo.designNotes || '-'}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Kontrol cepat Status Mockup (Designer / Superadmin) & Repeat Order (CS) */}
+                      {isPenawaran && (
+                        <div className="pt-2.5 border-t border-slate-100 space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-[10px] font-bold text-slate-700">
+                              Status Mockup (Diisi Designer):
+                            </span>
+                            <label className="inline-flex items-center gap-1.5 text-[10px] font-semibold text-teal-800 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(detailPo.designRepeatOrPlain)}
+                                onChange={(e) =>
+                                  void updatePoQuickField(detailPo.id, {
+                                    designRepeatOrPlain: e.target.checked,
+                                  })
+                                }
+                                className="rounded border-slate-300 text-teal-600 cursor-pointer"
+                              />
+                              Repeat Order / Polos (CS)
+                            </label>
+                          </div>
+                          <div className="grid grid-cols-2 gap-2">
+                            <button
+                              type="button"
+                              disabled={!canEditMockup}
+                              onClick={() =>
+                                void updatePoQuickField(detailPo.id, {
+                                  mockupStatus: 'draft_revision',
+                                })
+                              }
+                              className={`py-1.5 px-2.5 rounded-lg border text-[11px] font-bold ${
+                                canEditMockup ? 'cursor-pointer' : 'cursor-not-allowed opacity-65'
+                              } ${
+                                mStatus === 'draft_revision'
+                                  ? 'bg-amber-500 text-white border-amber-600'
+                                  : 'bg-white text-slate-600 border-slate-200 hover:bg-amber-50'
+                              }`}
+                            >
+                              Draft / Revisi Desain
+                            </button>
+                            <button
+                              type="button"
+                              disabled={!canEditMockup}
+                              onClick={() =>
+                                void updatePoQuickField(detailPo.id, {
+                                  mockupStatus: 'acc_final',
+                                })
+                              }
+                              className={`py-1.5 px-2.5 rounded-lg border text-[11px] font-bold ${
+                                canEditMockup ? 'cursor-pointer' : 'cursor-not-allowed opacity-65'
+                              } ${
+                                mStatus === 'acc_final'
+                                  ? 'bg-emerald-600 text-white border-emerald-700'
+                                  : 'bg-white text-slate-600 border-slate-200 hover:bg-emerald-50'
+                              }`}
+                            >
+                              ACC Mockup Final
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Checklist Syarat Konversi SO (di Penawaran) */}
+                {isPenawaran && !pStatus.eligibleForSalesOrder && (
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-2">
+                    <div className="font-bold text-slate-800 text-[11px]">
+                      Syarat Konversi ke Sales Order
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+                      <div
+                        className={`flex items-center gap-2 px-3 py-2 rounded-lg border ${
+                          pStatus.dpEligibleForSalesOrder
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                            : 'bg-amber-50 border-amber-200 text-amber-800'
+                        }`}
+                      >
+                        {pStatus.dpEligibleForSalesOrder ? (
+                          <CheckCircle2 className="w-4 h-4 shrink-0" />
+                        ) : (
+                          <AlertTriangle className="w-4 h-4 shrink-0" />
+                        )}
+                        <div>
+                          <div className="font-bold">1. Validasi Pembayaran DP</div>
+                          <div className="text-[10px]">
+                            {pStatus.dpEligibleForSalesOrder
+                              ? `${pStatus.label} — Valid`
+                              : `${pStatus.label} — Input DP ≥ 50% / ACC Finance & Owner`}
+                          </div>
+                        </div>
+                      </div>
+                      <div
+                        className={`flex items-center gap-2 px-3 py-2 rounded-lg border ${
+                          pStatus.mockupReadyForSalesOrder
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                            : 'bg-amber-50 border-amber-200 text-amber-800'
+                        }`}
+                      >
+                        {pStatus.mockupReadyForSalesOrder ? (
+                          <CheckCircle2 className="w-4 h-4 shrink-0" />
+                        ) : (
+                          <AlertTriangle className="w-4 h-4 shrink-0" />
+                        )}
+                        <div>
+                          <div className="font-bold">2. Validasi Status Mockup</div>
+                          <div className="text-[10px]">
+                            {repeatPlain
+                              ? 'Repeat Order / Produk Polos — Lolos'
+                              : mStatus === 'acc_final'
+                              ? 'ACC Mockup Final — Valid'
+                              : 'Masih Draft / Revisi Desain'}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Tahap 2: Kontrol Cetak Film / Afduk (di Sales Order) */}
+                {(!isPenawaran || pStatus.eligibleForSalesOrder) && (
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-4 space-y-2.5">
+                    <div className="font-bold text-slate-900 flex items-center gap-1.5">
+                      <Film className="w-4 h-4 text-emerald-700" />
+                      Kontrol Cetak Film / Afduk
+                    </div>
+                    <FilmAfdukControl
+                      status={filmStatus}
+                      busy={updatingFilmPoId === detailPo.id}
+                      size="md"
+                      showHeader
+                      updatedAt={detailPo.filmAfdukUpdatedAt}
+                      updatedBy={detailPo.filmAfdukUpdatedBy}
+                      onChange={(next) => handleQuickFilmStatus(detailPo.id, next)}
+                    />
+                    <p className="text-[10px] text-slate-600">
+                      Setiap klik langsung tersimpan ke Supabase dan otomatis tersinkron ke halaman
+                      Produksi / SPK, Mode HP Operator, dan Dashboard Office.
+                    </p>
+                  </div>
+                )}
+              </div>
+
+              <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = detailPo;
+                    setDetailPoId(null);
+                    openEditModal(target);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-100 cursor-pointer"
+                >
+                  <Edit3 className="w-3.5 h-3.5" />
+                  Edit Data &amp; Mockup
+                </button>
+                <div className="flex items-center gap-2">
+                  {isPenawaran && !pStatus.eligibleForSalesOrder && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const target = detailPo;
+                          setDetailPoId(null);
+                          openQuickStatusModal(target);
+                        }}
+                        className="px-3.5 py-2 rounded-xl border border-blue-200 bg-blue-50 text-blue-700 text-xs font-bold hover:bg-blue-100 cursor-pointer"
+                      >
+                        Input DP / Approval
+                      </button>
+                      <button
+                        type="button"
+                        disabled={convertingPoId === detailPo.id}
+                        onClick={async () => {
+                          const ok = await convertPenawaranToSalesOrder(detailPo.id);
+                          if (ok) setDetailPoId(null);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+                      >
+                        Konversi ke Sales Order
+                        <ArrowRight className="w-3.5 h-3.5" />
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setDetailPoId(null)}
+                    className="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 cursor-pointer"
+                  >
+                    Tutup
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Modal: Quick Input DP & Ubah Status Penawaran / SO */}
       {quickStatusPo && (() => {
         const total = Math.max(0, Number(quickStatusPo.totalAmount) || 0);
@@ -2655,6 +3505,10 @@ export function PurchaseOrderView({
           financeApproved: quickFinanceApproved,
           ownerApproved: quickOwnerApproved,
           returnedToPenawaran: quickReturned,
+          mockupStatus: quickMockupStatus,
+          designRepeatOrPlain: quickRepeatOrPlain,
+          poCategory: quickStatusPo.poCategory,
+          status: quickPoStatus,
         });
         const cust = partnersById[quickStatusPo.customerId];
 
@@ -2664,13 +3518,13 @@ export function PurchaseOrderView({
             onClick={() => !savingQuickStatus && setQuickStatusPo(null)}
           >
             <div
-              className="bg-white border border-slate-200 rounded-2xl max-w-md w-full shadow-2xl overflow-hidden"
+              className="bg-white border border-slate-200 rounded-2xl max-w-md w-full shadow-2xl overflow-hidden max-h-[92vh] flex flex-col"
               onClick={(e) => e.stopPropagation()}
             >
-              <div className="px-5 py-3.5 bg-[#123b5d] text-white flex items-center justify-between gap-2">
+              <div className="px-5 py-3.5 bg-[#123b5d] text-white flex items-center justify-between gap-2 shrink-0">
                 <div className="min-w-0">
                   <h3 className="text-sm font-bold truncate">
-                    Ubah Status &amp; Input DP
+                    Ubah Status, DP &amp; Mockup
                   </h3>
                   <p className="text-[11px] text-blue-100 truncate">
                     {quickStatusPo.poNumber} · {cust?.name || quickStatusPo.brandName || '-'}
@@ -2687,7 +3541,7 @@ export function PurchaseOrderView({
                 </button>
               </div>
 
-              <div className="p-5 space-y-4 text-xs">
+              <div className="p-5 space-y-4 text-xs overflow-y-auto">
                 <div className="grid grid-cols-2 gap-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200">
                   <div>
                     <div className="text-[10px] font-semibold text-slate-500">Total Tagihan</div>
@@ -2753,6 +3607,58 @@ export function PurchaseOrderView({
                   </div>
                 </div>
 
+                {/* Status Mockup (Diisi Designer) & Repeat Order (CS) */}
+                <div className="p-3 rounded-xl bg-indigo-50/50 border border-indigo-200 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-indigo-950">
+                      Status Mockup
+                      <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-violet-100 border border-violet-200 text-violet-800 text-[9px] font-bold">
+                        {!canEditMockup && <Lock className="w-2.5 h-2.5" />}
+                        Diisi Designer
+                      </span>
+                    </span>
+                    <label className="inline-flex items-center gap-1.5 text-[10px] font-semibold text-teal-800 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={quickRepeatOrPlain}
+                        onChange={(e) => setQuickRepeatOrPlain(e.target.checked)}
+                        className="rounded border-slate-300 text-teal-600"
+                      />
+                      Repeat / Polos
+                    </label>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      disabled={!canEditMockup}
+                      onClick={() => setQuickMockupStatus('draft_revision')}
+                      className={`py-1.5 px-2 rounded-lg border text-[10px] font-bold ${
+                        canEditMockup ? 'cursor-pointer' : 'cursor-not-allowed opacity-65'
+                      } ${
+                        quickMockupStatus === 'draft_revision'
+                          ? 'bg-amber-500 text-white border-amber-600'
+                          : 'bg-white text-slate-600 border-slate-200 hover:bg-amber-50'
+                      }`}
+                    >
+                      Draft / Revisi Desain
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!canEditMockup}
+                      onClick={() => setQuickMockupStatus('acc_final')}
+                      className={`py-1.5 px-2 rounded-lg border text-[10px] font-bold ${
+                        canEditMockup ? 'cursor-pointer' : 'cursor-not-allowed opacity-65'
+                      } ${
+                        quickMockupStatus === 'acc_final'
+                          ? 'bg-emerald-600 text-white border-emerald-700'
+                          : 'bg-white text-slate-600 border-slate-200 hover:bg-emerald-50'
+                      }`}
+                    >
+                      ACC Mockup Final
+                    </button>
+                  </div>
+                </div>
+
                 {/* Approval & Override */}
                 {(isSuperAdmin || isOwner || (parsedDp > 0 && total > 0 && parsedDp < total * 0.5)) && (
                   <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
@@ -2793,7 +3699,7 @@ export function PurchaseOrderView({
                   </div>
                 )}
 
-                {isSuperAdmin && (
+                {isSuperAdmin && isPenawaran && (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div className="space-y-1">
                       <label className="block font-semibold text-slate-700">Status Order (PO)</label>
@@ -2826,8 +3732,30 @@ export function PurchaseOrderView({
                   </div>
                 )}
 
+                {!isPenawaran && (
+                  <div className="space-y-1">
+                    <label className="block font-semibold text-slate-700">Status Pembayaran</label>
+                    <select
+                      value={quickPaymentStatus}
+                      onChange={(e) => {
+                        const nextPay = e.target.value as PoPaymentStatus;
+                        setQuickPaymentStatus(nextPay);
+                        if (nextPay === 'Lunas' && total > 0) {
+                          setQuickDpAmount(String(total));
+                          if (!quickDpDate) setQuickDpDate(getTodayISO());
+                        }
+                      }}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
+                    >
+                      <option value="Belum Bayar">Belum Bayar</option>
+                      <option value="DP Masuk">DP Masuk</option>
+                      <option value="Lunas">Lunas (Bayar Sisa Tagihan)</option>
+                    </select>
+                  </div>
+                )}
+
                 {/* Pratinjau Hasil */}
-                <div className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border border-slate-200 bg-white">
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 rounded-xl border border-slate-200 bg-white">
                   <span
                     className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-bold ${preview.badgeClass}`}
                   >
@@ -2837,7 +3765,11 @@ export function PurchaseOrderView({
                   {preview.eligibleForSalesOrder ? (
                     <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700">
                       <CheckCircle2 className="w-3.5 h-3.5" />
-                      Otomatis Masuk Sales Order
+                      Siap Masuk Sales Order
+                    </span>
+                  ) : preview.dpEligibleForSalesOrder && !preview.mockupReadyForSalesOrder ? (
+                    <span className="text-[11px] font-semibold text-amber-700">
+                      Butuh ACC Mockup Final
                     </span>
                   ) : (
                     <span className="text-[11px] font-semibold text-amber-700">
@@ -2845,13 +3777,9 @@ export function PurchaseOrderView({
                     </span>
                   )}
                 </div>
-
-                <p className="text-[10px] text-slate-500 leading-relaxed">
-                  Aturan standar: <strong>DP ≥ 50%</strong> atau <strong>Lunas 100%</strong> otomatis masuk Sales Order. <strong>DP &lt; 50%</strong> atau <strong>Tanpa DP</strong> butuh <strong>ACC Finance &amp; Owner</strong> (Superadmin dapat langsung ACC &amp; pindahkan ke Sales Order).
-                </p>
               </div>
 
-              <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-end gap-2">
+              <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-end gap-2 shrink-0">
                 <button
                   type="button"
                   disabled={savingQuickStatus}
@@ -2867,7 +3795,7 @@ export function PurchaseOrderView({
                     onClick={() => void handleSaveQuickStatus(true)}
                     className="inline-flex items-center gap-1 px-3.5 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
                   >
-                    ACC &amp; Masuk SO
+                    Konversi ke Sales Order
                     <ArrowRight className="w-3.5 h-3.5" />
                   </button>
                 )}
@@ -2879,6 +3807,325 @@ export function PurchaseOrderView({
                 >
                   {savingQuickStatus ? 'Menyimpan...' : 'Simpan Perubahan'}
                 </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Modal Mockup & Spesifikasi Desain (Diisi Designer / Superadmin dari Tabel) */}
+      {mockupModalPo && (() => {
+        const cust = partnersById[mockupModalPo.customerId];
+        const rowImgs = designImagesByPoId[mockupModalPo.id] || [];
+        const mockupImgs = rowImgs.filter((img) => img.imageKind === 'mockup_final');
+        const sampleImgs = rowImgs.filter((img) => img.imageKind !== 'mockup_final');
+        const fallbackSnapshot =
+          mockupImgs.length === 0 &&
+          mockupModalPo.praCetakMockupUploaded &&
+          mockupModalPo.finalMockupSnapshot?.dataUrl
+            ? mockupModalPo.finalMockupSnapshot
+            : null;
+        const repeatPlain = isRepeatOrPlainOrder(mockupModalPo);
+
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
+            <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden">
+              <div className="px-5 py-3.5 bg-indigo-700 text-white flex items-center justify-between gap-3 shrink-0">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Palette className="w-4 h-4 shrink-0" />
+                    <h3 className="font-bold text-sm">Mockup &amp; Spesifikasi Desain</h3>
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/15 border border-white/25 text-white text-[10px] font-bold">
+                      {!canEditMockup && <Lock className="w-2.5 h-2.5" />}
+                      Diisi Designer
+                    </span>
+                    {repeatPlain && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-teal-400/20 border border-teal-200/50 text-teal-50 text-[10px] font-bold">
+                        <CheckCircle2 className="w-2.5 h-2.5" />
+                        Repeat Order / Polos
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-indigo-100 truncate mt-0.5">
+                    {mockupModalPo.poNumber} · {cust?.name || mockupModalPo.brandName || '-'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setMockupModalPoId(null)}
+                  className="p-1 text-indigo-100 hover:text-white cursor-pointer"
+                  aria-label="Tutup modal mockup"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-5 space-y-4 text-xs overflow-y-auto">
+                {/* Upload & Preview Gambar Mockup / Layout Desain */}
+                <div className="bg-slate-50/70 border border-slate-200 rounded-xl p-3.5 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-bold text-slate-800 text-xs">
+                      Gambar Mockup / Layout Desain{' '}
+                      {repeatPlain && (
+                        <span className="text-teal-700 font-medium">(Opsional)</span>
+                      )}
+                    </div>
+                    {canEditMockup && (
+                      <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-[11px] font-semibold hover:bg-indigo-700 cursor-pointer">
+                        <ImagePlus className="w-3.5 h-3.5" />
+                        {uploadingModalMockup
+                          ? 'Mengunggah...'
+                          : mockupImgs.length > 0
+                          ? 'Tambah Mockup'
+                          : 'Upload Gambar Mockup'}
+                        <input
+                          ref={modalMockupInputRef}
+                          type="file"
+                          accept="image/*"
+                          multiple
+                          disabled={uploadingModalMockup}
+                          onChange={(e) => void handleModalMockupFilesChange(e.target.files)}
+                          className="hidden"
+                        />
+                      </label>
+                    )}
+                  </div>
+
+                  {mockupImgs.length > 0 ? (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 pt-1">
+                      {mockupImgs.map((img) => (
+                        <div
+                          key={img.id}
+                          className="relative group rounded-lg border border-emerald-300 bg-white overflow-hidden"
+                        >
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setLightboxImage({
+                                fileName: `${mockupModalPo.poNumber} — Mockup: ${img.fileName}`,
+                                dataUrl: img.dataUrl,
+                              })
+                            }
+                            className="block w-full h-28 cursor-pointer"
+                            title="Klik untuk perbesar"
+                          >
+                            <img
+                              src={img.dataUrl}
+                              alt={img.fileName}
+                              className="w-full h-full object-cover"
+                            />
+                          </button>
+                          <div className="px-2 py-1 bg-white border-t border-slate-100 text-[10px] text-slate-600 truncate">
+                            {img.fileName}
+                          </div>
+                          {canEditMockup && (
+                            <button
+                              type="button"
+                              onClick={() => void deletePraCetakMockupImage(img.id)}
+                              className="absolute top-1.5 right-1.5 p-1 rounded-md bg-rose-600/90 text-white hover:bg-rose-700 cursor-pointer"
+                              title="Hapus gambar mockup"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  ) : fallbackSnapshot ? (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 pt-1">
+                      <div className="rounded-lg border border-emerald-300 bg-white overflow-hidden">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setLightboxImage({
+                              fileName: `${mockupModalPo.poNumber} — Mockup Final: ${fallbackSnapshot.fileName}`,
+                              dataUrl: fallbackSnapshot.dataUrl,
+                            })
+                          }
+                          className="block w-full h-28 cursor-pointer"
+                          title="Klik untuk perbesar"
+                        >
+                          <img
+                            src={fallbackSnapshot.dataUrl}
+                            alt={fallbackSnapshot.fileName}
+                            className="w-full h-full object-cover"
+                          />
+                        </button>
+                        <div className="px-2 py-1 bg-white border-t border-slate-100 text-[10px] text-slate-600 truncate">
+                          {fallbackSnapshot.fileName}
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="border border-dashed border-slate-300 rounded-lg py-5 px-3 text-center text-[11px] text-slate-500 bg-white">
+                      {repeatPlain
+                        ? 'Repeat Order / Produk Polos — tidak wajib upload mockup baru.'
+                        : canEditMockup
+                        ? 'Belum ada gambar mockup.'
+                        : 'Belum ada mockup (diisi Designer).'}
+                    </div>
+                  )}
+
+                  {sampleImgs.length > 0 && (
+                    <div className="pt-2 border-t border-slate-200/80 space-y-1.5">
+                      <div className="text-[10px] font-semibold text-slate-500">
+                        Referensi Sample ({sampleImgs.length})
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {sampleImgs.map((img, idx) => (
+                          <button
+                            key={img.id}
+                            type="button"
+                            onClick={() =>
+                              setLightboxImage({
+                                fileName: `${mockupModalPo.poNumber} — Sample #${idx + 1}: ${img.fileName}`,
+                                dataUrl: img.dataUrl,
+                              })
+                            }
+                            className="w-12 h-12 rounded-md overflow-hidden border border-slate-200 hover:border-blue-500 bg-white cursor-pointer"
+                            title={img.fileName}
+                          >
+                            <img
+                              src={img.dataUrl}
+                              alt={img.fileName}
+                              className="w-full h-full object-cover"
+                            />
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Input Spesifikasi Desain */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Warna Tinta
+                    </label>
+                    <input
+                      disabled={!canEditMockup}
+                      value={mockupForm.designInkColors}
+                      onChange={(e) =>
+                        setMockupForm((prev) => ({ ...prev, designInkColors: e.target.value }))
+                      }
+                      placeholder="Contoh: 2 Warna (Hitam & Merah)"
+                      className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:bg-slate-100 disabled:text-slate-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Sisi / Posisi Cetak
+                    </label>
+                    <input
+                      disabled={!canEditMockup}
+                      value={mockupForm.designPrintPosition}
+                      onChange={(e) =>
+                        setMockupForm((prev) => ({
+                          ...prev,
+                          designPrintPosition: e.target.value,
+                        }))
+                      }
+                      placeholder="Contoh: 2 Sisi (Depan & Belakang)"
+                      className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:bg-slate-100 disabled:text-slate-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Ukuran Area Cetak
+                    </label>
+                    <input
+                      disabled={!canEditMockup}
+                      value={mockupForm.designPrintAreaSize}
+                      onChange={(e) =>
+                        setMockupForm((prev) => ({
+                          ...prev,
+                          designPrintAreaSize: e.target.value,
+                        }))
+                      }
+                      placeholder="Contoh: 8 x 6 cm"
+                      className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:bg-slate-100 disabled:text-slate-500"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Catatan Desain
+                  </label>
+                  <textarea
+                    rows={2}
+                    disabled={!canEditMockup}
+                    value={mockupForm.designNotes}
+                    onChange={(e) =>
+                      setMockupForm((prev) => ({ ...prev, designNotes: e.target.value }))
+                    }
+                    placeholder="Contoh: Jarak logo 2 cm dari bibir cup, laminasi doff"
+                    className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:bg-slate-100 disabled:text-slate-500 resize-none"
+                  />
+                </div>
+
+                {/* Pilihan Status Mockup */}
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-3 border-t border-slate-200">
+                  <div className="font-bold text-slate-800 text-xs">Status Mockup</div>
+                  <div className="grid grid-cols-2 gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={!canEditMockup}
+                      onClick={() =>
+                        setMockupForm((prev) => ({ ...prev, mockupStatus: 'draft_revision' }))
+                      }
+                      className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border text-[11px] font-bold transition-colors ${
+                        canEditMockup ? 'cursor-pointer' : 'cursor-not-allowed opacity-70'
+                      } ${
+                        mockupForm.mockupStatus === 'draft_revision'
+                          ? 'bg-amber-500 text-white border-amber-600 shadow-xs'
+                          : 'bg-white text-slate-600 border-slate-200 hover:bg-amber-50 hover:text-amber-800'
+                      }`}
+                    >
+                      <Clock className="w-3.5 h-3.5" />
+                      Draft / Revisi Desain
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!canEditMockup}
+                      onClick={() =>
+                        setMockupForm((prev) => ({ ...prev, mockupStatus: 'acc_final' }))
+                      }
+                      className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border text-[11px] font-bold transition-colors ${
+                        canEditMockup ? 'cursor-pointer' : 'cursor-not-allowed opacity-70'
+                      } ${
+                        mockupForm.mockupStatus === 'acc_final'
+                          ? 'bg-emerald-600 text-white border-emerald-700 shadow-xs'
+                          : 'bg-white text-slate-600 border-slate-200 hover:bg-emerald-50 hover:text-emerald-700'
+                      }`}
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      ACC Mockup Final
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={savingMockup}
+                  onClick={() => setMockupModalPoId(null)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-100 cursor-pointer"
+                >
+                  Tutup
+                </button>
+                {canEditMockup && (
+                  <button
+                    type="button"
+                    disabled={savingMockup || uploadingModalMockup}
+                    onClick={() => void handleSaveMockupModal()}
+                    className="px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-bold hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
+                  >
+                    {savingMockup ? 'Menyimpan...' : 'Simpan Mockup'}
+                  </button>
+                )}
               </div>
             </div>
           </div>

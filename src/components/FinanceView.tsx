@@ -4,9 +4,11 @@ import {
   ArrowUpRight,
   CheckCircle2,
   Clock,
+  FileText,
   Plus,
   Search,
   Trash2,
+  Wallet,
   X,
 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
@@ -18,6 +20,8 @@ import {
   getTodayISO,
   matchesPeriod,
 } from '../utils/formatters';
+import { KpiCard } from './KpiCard';
+import { computeAutoPoStatus } from '../utils/poStatus';
 
 interface FinanceViewProps {
   subView: 'ar' | 'cash';
@@ -28,6 +32,9 @@ export function FinanceView({ subView, createSignal }: FinanceViewProps) {
   const {
     partners,
     customerPos,
+    deliveryOrders,
+    purchasingOrders,
+    orders,
     transactions,
     partnersById,
     posById,
@@ -130,48 +137,31 @@ export function FinanceView({ subView, createSignal }: FinanceViewProps) {
 
   return (
     <div className="space-y-4">
-      <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white border border-slate-200 rounded-2xl p-5">
-          <div className="text-xs font-semibold text-slate-500">Total Pemasukan / AR</div>
-          <div className="text-2xl font-bold text-emerald-700 font-mono tabular-nums mt-2">
-            {formatCompactIDR(summary.income)}
-          </div>
-          <div className="text-xs text-slate-500 mt-1">
-            Piutang tertunda: {formatCompactIDR(summary.pendingReceivable)}
-          </div>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-2xl p-5">
-          <div className="text-xs font-semibold text-slate-500">Total Pengeluaran</div>
-          <div className="text-2xl font-bold text-rose-600 font-mono tabular-nums mt-2">
-            {formatCompactIDR(summary.expense)}
-          </div>
-          <div className="text-xs text-slate-500 mt-1">
-            Hutang supplier: {formatCompactIDR(summary.pendingPayable)}
-          </div>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-2xl p-5">
-          <div className="text-xs font-semibold text-slate-500">Arus Kas Bersih</div>
-          <div
-            className={`text-2xl font-bold font-mono tabular-nums mt-2 ${
-              summary.netCashflow >= 0 ? 'text-slate-900' : 'text-rose-600'
-            }`}
-          >
-            {formatCompactIDR(summary.netCashflow)}
-          </div>
-          <div className="text-xs text-slate-500 mt-1">
-            {summary.netCashflow >= 0 ? 'Posisi kas surplus' : 'Posisi kas defisit'}
-          </div>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-2xl p-5">
-          <div className="text-xs font-semibold text-slate-500">Dokumen AR &amp; Kas</div>
-          <div className="text-2xl font-bold text-slate-900 font-mono tabular-nums mt-2">
-            {periodTransactions.length} Transaksi
-          </div>
-          <div className="text-xs text-slate-500 mt-1">Tersinkron ke Master Mitra</div>
-        </div>
+      <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <KpiCard
+          label="Total Pemasukan / AR"
+          value={formatCompactIDR(summary.income)}
+          tone="emerald"
+          icon={<ArrowDownLeft className="w-4 h-4" />}
+        />
+        <KpiCard
+          label="Total Pengeluaran"
+          value={formatCompactIDR(summary.expense)}
+          tone="rose"
+          icon={<ArrowUpRight className="w-4 h-4" />}
+        />
+        <KpiCard
+          label="Arus Kas Bersih"
+          value={formatCompactIDR(summary.netCashflow)}
+          tone={summary.netCashflow >= 0 ? 'cyan' : 'rose'}
+          icon={<Wallet className="w-4 h-4" />}
+        />
+        <KpiCard
+          label="Dokumen AR & Kas"
+          value={`${periodTransactions.length} Transaksi`}
+          tone="indigo"
+          icon={<FileText className="w-4 h-4" />}
+        />
       </section>
 
       <div className="bg-white border border-slate-200 rounded-2xl p-4 flex flex-col lg:flex-row items-stretch lg:items-center gap-3">
@@ -424,7 +414,8 @@ export function FinanceView({ subView, createSignal }: FinanceViewProps) {
                     onChange={(e) => {
                       const po = e.target.value ? posById[e.target.value] : undefined;
                       const remaining = po
-                        ? Math.max(0, (po.totalAmount || 0) - (po.dpAmount || 0))
+                        ? computeAutoPoStatus(po, deliveryOrders, transactions, purchasingOrders, orders)
+                            .remainingPaymentAmount
                         : txForm.amount;
                       setTxForm({
                         ...txForm,
@@ -440,12 +431,21 @@ export function FinanceView({ subView, createSignal }: FinanceViewProps) {
                     className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white"
                   >
                     <option value="">-- Tanpa Referensi SO / PO --</option>
-                    {customerPos.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.poNumber} — {p.brandName || partnersById[p.customerId]?.name || ''} (Sisa:{' '}
-                        {formatIDR(Math.max(0, (p.totalAmount || 0) - (p.dpAmount || 0)))})
-                      </option>
-                    ))}
+                    {customerPos.map((p) => {
+                      const sisa = computeAutoPoStatus(
+                        p,
+                        deliveryOrders,
+                        transactions,
+                        purchasingOrders,
+                        orders
+                      ).remainingPaymentAmount;
+                      return (
+                        <option key={p.id} value={p.id}>
+                          {p.poNumber} — {p.brandName || partnersById[p.customerId]?.name || ''} (Sisa:{' '}
+                          {formatIDR(sisa)})
+                        </option>
+                      );
+                    })}
                   </select>
                 </div>
               )}

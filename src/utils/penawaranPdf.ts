@@ -12,6 +12,63 @@ interface ExportPenawaranPdfParams {
   designImages?: PoDesignImage[];
 }
 
+let cachedRoboto: { regular: string; bold: string } | null | undefined = undefined;
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+async function fetchFontBase64(url: string, timeoutMs = 2500): Promise<string | null> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { signal: controller.signal, mode: 'cors' });
+    if (!res.ok) return null;
+    const buf = await res.arrayBuffer();
+    if (buf.byteLength < 10_000) return null;
+    return arrayBufferToBase64(buf);
+  } catch {
+    return null;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+async function ensureModernPdfFont(doc: jsPDF): Promise<string> {
+  if (cachedRoboto === undefined) {
+    const [regular, bold] = await Promise.all([
+      fetchFontBase64(
+        'https://cdn.jsdelivr.net/gh/google/fonts@main/apache/roboto/static/Roboto-Regular.ttf'
+      ),
+      fetchFontBase64(
+        'https://cdn.jsdelivr.net/gh/google/fonts@main/apache/roboto/static/Roboto-Bold.ttf'
+      ),
+    ]);
+    cachedRoboto = regular && bold ? { regular, bold } : null;
+  }
+
+  if (cachedRoboto) {
+    try {
+      doc.addFileToVFS('Roboto-Regular.ttf', cachedRoboto.regular);
+      doc.addFont('Roboto-Regular.ttf', 'Roboto', 'normal');
+      doc.addFileToVFS('Roboto-Bold.ttf', cachedRoboto.bold);
+      doc.addFont('Roboto-Bold.ttf', 'Roboto', 'bold');
+      return 'Roboto';
+    } catch {
+      cachedRoboto = null;
+    }
+  }
+
+  // Fallback to standard Arial/Helvetica built into PDF specification
+  return 'helvetica';
+}
+
 export async function downloadPenawaranPdf({
   po,
   customer,
@@ -20,6 +77,7 @@ export async function downloadPenawaranPdf({
   designImages = [],
 }: ExportPenawaranPdfParams): Promise<void> {
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const font = await ensureModernPdfFont(doc);
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
   const margin = 14;
@@ -36,48 +94,61 @@ export async function downloadPenawaranPdf({
     docNumber: po.poNumber,
     subLine: `Tanggal: ${formatDateID(po.poDate)}`,
     margin,
+    fontFamily: font,
   });
 
-  // Info Card
+  // Info Card (clean aligned two-column layout)
   doc.setDrawColor(226, 232, 240);
   doc.setFillColor(248, 250, 252);
-  doc.roundedRect(margin, y, contentWidth, 34, 2, 2, 'FD');
+  doc.roundedRect(margin, y, contentWidth, 35, 2, 2, 'FD');
 
   doc.setTextColor(71, 85, 105);
-  doc.setFontSize(8);
-  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.5);
+  doc.setFont(font, 'bold');
   doc.text('INFORMASI PENAWARAN', margin + 4, y + 6);
-  doc.text('TUJUAN PELANGGAN', margin + contentWidth / 2 + 2, y + 6);
+  const rightX = margin + contentWidth / 2 + 3;
+  doc.text('TUJUAN PELANGGAN', rightX, y + 6);
 
-  doc.setTextColor(15, 23, 42);
+  const leftPairs: Array<[string, string]> = [
+    ['No. Penawaran', po.poNumber || '-'],
+    ['Tanggal', formatDateID(po.poDate)],
+    ['Estimasi Kirim', formatDateID(po.dueDate)],
+    ['Sales / CS', sales ? sales.name : '-'],
+  ];
   doc.setFontSize(8.5);
-  doc.setFont('helvetica', 'normal');
-
-  const leftRows = [
-    `No. Penawaran : ${po.poNumber}`,
-    `Tanggal       : ${formatDateID(po.poDate)}`,
-    `Estimasi Kirim: ${formatDateID(po.dueDate)}`,
-    `Sales / CS    : ${sales ? sales.name : '-'}`,
-  ];
-  leftRows.forEach((line, i) => {
-    doc.text(line, margin + 4, y + 12 + i * 5);
+  leftPairs.forEach(([label, val], i) => {
+    const ry = y + 12.2 + i * 5.2;
+    doc.setFont(font, 'normal');
+    doc.setTextColor(71, 85, 105);
+    doc.text(label, margin + 4, ry);
+    doc.text(':', margin + 28, ry);
+    doc.setFont(font, i === 0 ? 'bold' : 'normal');
+    doc.setTextColor(15, 23, 42);
+    doc.text(val, margin + 30.5, ry);
   });
 
-  const rightX = margin + contentWidth / 2 + 2;
-  const rightRows = [
-    `Brand         : ${po.brandName || '-'}`,
-    `Nama PIC      : ${po.picName || customer?.name || '-'}`,
-    `Kontak / WA   : ${customer?.phone || '-'}`,
-    `Status        : ${statusInfo.label}${statusInfo.dpPercent > 0 ? ` (${statusInfo.dpPercent}%)` : ''}`,
+  const rightPairs: Array<[string, string]> = [
+    ['Brand', po.brandName || '-'],
+    ['Nama PIC', po.picName || customer?.name || '-'],
+    ['Kontak / WA', customer?.phone || '-'],
+    ['Status', `${statusInfo.label}${statusInfo.dpPercent > 0 ? ` (${statusInfo.dpPercent}%)` : ''}`],
   ];
-  rightRows.forEach((line, i) => {
-    doc.text(line, rightX, y + 12 + i * 5);
+  rightPairs.forEach(([label, val], i) => {
+    const ry = y + 12.2 + i * 5.2;
+    doc.setFont(font, 'normal');
+    doc.setTextColor(71, 85, 105);
+    doc.text(label, rightX, ry);
+    doc.text(':', rightX + 21, ry);
+    doc.setFont(font, i === 0 ? 'bold' : 'normal');
+    doc.setTextColor(15, 23, 42);
+    doc.text(val, rightX + 23.5, ry);
   });
 
-  y += 38;
+  y += 39;
 
   if (matchedOutlet?.address || customer?.city) {
     const addr = matchedOutlet?.address || customer?.city || '';
+    doc.setFont(font, 'normal');
     doc.setFontSize(8);
     doc.setTextColor(71, 85, 105);
     const wrappedAddr = doc.splitTextToSize(`Alamat Pengiriman: ${addr}`, contentWidth);
@@ -87,7 +158,6 @@ export async function downloadPenawaranPdf({
 
   // Table Header
   const colWidths = [9, 30, 56, 24, 21, 18, 24];
-  // Scale to contentWidth (182mm)
   const totalDefined = colWidths.reduce((a, b) => a + b, 0);
   const scale = contentWidth / totalDefined;
   const cols = colWidths.map((w) => w * scale);
@@ -96,7 +166,7 @@ export async function downloadPenawaranPdf({
     doc.setFillColor(18, 59, 93);
     doc.rect(margin, startY, contentWidth, 8, 'F');
     doc.setTextColor(255, 255, 255);
-    doc.setFont('helvetica', 'bold');
+    doc.setFont(font, 'bold');
     doc.setFontSize(8);
 
     const headers = ['No', 'Kategori Order', 'Produk Dipesan', 'Artikel', 'Cetakan', 'Qty', 'Subtotal (Rp)'];
@@ -113,7 +183,7 @@ export async function downloadPenawaranPdf({
   y = drawTableHeader(y);
 
   // Table Rows
-  doc.setFont('helvetica', 'normal');
+  doc.setFont(font, 'normal');
   doc.setFontSize(8);
 
   po.items.forEach((entry, idx) => {
@@ -153,9 +223,9 @@ export async function downloadPenawaranPdf({
     doc.text(catLines, cx + 2, y + 5);
     cx += cols[1];
 
-    doc.setFont('helvetica', 'bold');
+    doc.setFont(font, 'bold');
     doc.text(prodLines, cx + 2, y + 5);
-    doc.setFont('helvetica', 'normal');
+    doc.setFont(font, 'normal');
     cx += cols[2];
 
     doc.text(artLines, cx + 2, y + 5);
@@ -167,9 +237,9 @@ export async function downloadPenawaranPdf({
     doc.text(qtyText.split('\n'), cx + cols[5] - 2, y + 5, { align: 'right' });
     cx += cols[5];
 
-    doc.setFont('helvetica', 'bold');
+    doc.setFont(font, 'bold');
     doc.text(subtotalText, cx + cols[6] - 2, y + 5, { align: 'right' });
-    doc.setFont('helvetica', 'normal');
+    doc.setFont(font, 'normal');
 
     y += rowHeight;
   });
@@ -187,13 +257,14 @@ export async function downloadPenawaranPdf({
   doc.setDrawColor(203, 213, 225);
   doc.roundedRect(summaryX, y, summaryWidth, 26, 2, 2, 'FD');
 
+  doc.setFont(font, 'normal');
   doc.setFontSize(8.5);
   doc.setTextColor(71, 85, 105);
   doc.text('Total Nilai Penawaran', summaryX + 4, y + 6.5);
   doc.text('Nominal DP Masuk', summaryX + 4, y + 13);
   doc.text('Sisa Tagihan', summaryX + 4, y + 19.5);
 
-  doc.setFont('helvetica', 'bold');
+  doc.setFont(font, 'bold');
   doc.setTextColor(15, 23, 42);
   doc.text(formatIDR(po.totalAmount || 0), summaryX + summaryWidth - 4, y + 6.5, { align: 'right' });
   doc.setTextColor(4, 120, 87);
@@ -203,10 +274,10 @@ export async function downloadPenawaranPdf({
 
   // Approval / Notes on left side of summary
   doc.setTextColor(51, 65, 85);
-  doc.setFont('helvetica', 'bold');
+  doc.setFont(font, 'bold');
   doc.setFontSize(8.5);
   doc.text('Catatan / Keterangan Desain:', margin, y + 5);
-  doc.setFont('helvetica', 'normal');
+  doc.setFont(font, 'normal');
   doc.setFontSize(8);
   const noteLines = doc.splitTextToSize(po.designNotes || '-', contentWidth - summaryWidth - 8);
   doc.text(noteLines, margin, y + 10.5);
@@ -215,8 +286,12 @@ export async function downloadPenawaranPdf({
     const approvalText = statusInfo.isFullyApproved
       ? 'Persetujuan DP < 50%: Disetujui Finance & Owner'
       : `Persetujuan DP < 50%: Finance (${statusInfo.financeApproved ? 'OK' : 'Menunggu'}) · Owner (${statusInfo.ownerApproved ? 'OK' : 'Menunggu'})`;
-    doc.setFont('helvetica', 'bold');
-    doc.setTextColor(statusInfo.isFullyApproved ? 4 : 180, statusInfo.isFullyApproved ? 120 : 83, statusInfo.isFullyApproved ? 87 : 9);
+    doc.setFont(font, 'bold');
+    doc.setTextColor(
+      statusInfo.isFullyApproved ? 4 : 180,
+      statusInfo.isFullyApproved ? 120 : 83,
+      statusInfo.isFullyApproved ? 87 : 9
+    );
     doc.text(approvalText, margin, y + 24);
   }
 
@@ -229,7 +304,7 @@ export async function downloadPenawaranPdf({
       y = 18;
     }
     doc.setTextColor(51, 65, 85);
-    doc.setFont('helvetica', 'bold');
+    doc.setFont(font, 'bold');
     doc.setFontSize(8.5);
     doc.text(`Lampiran Gambar Sample / Desain (${designImages.length}):`, margin, y);
     y += 5;
@@ -251,7 +326,7 @@ export async function downloadPenawaranPdf({
     );
     if (unlinked.length > 0) {
       groups.push({
-        title: `Lampiran Desain Lainnya (${unlinked.length} gambar)`,
+        title: `Lampiran Desain / Mockup (${unlinked.length} gambar)`,
         images: unlinked,
       });
     }
@@ -262,7 +337,7 @@ export async function downloadPenawaranPdf({
         y = 18;
       }
       doc.setTextColor(30, 41, 59);
-      doc.setFont('helvetica', 'bold');
+      doc.setFont(font, 'bold');
       doc.setFontSize(8);
       doc.text(group.title, margin, y);
       y += 3;
@@ -299,7 +374,7 @@ export async function downloadPenawaranPdf({
   }
   doc.setDrawColor(203, 213, 225);
   doc.setTextColor(71, 85, 105);
-  doc.setFont('helvetica', 'normal');
+  doc.setFont(font, 'normal');
   doc.setFontSize(8);
 
   const sigCols = [

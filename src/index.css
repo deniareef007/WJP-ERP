@@ -3,6 +3,7 @@
 @theme {
   --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-penawaran: "Roboto", Arial, Helvetica, ui-sans-serif, system-ui, sans-serif;
 }
 
 @layer base {
@@ -16,4 +17,17 @@
   .tabular-nums {
     font-variant-numeric: tabular-nums;
   }
+}
+
+.font-penawaran,
+.font-penawaran input,
+.font-penawaran select,
+.font-penawaran textarea,
+.font-penawaran button {
+  font-family: var(--font-penawaran);
+}
+
+.font-penawaran .font-mono {
+  font-family: var(--font-penawaran);
+  font-variant-numeric: tabular-nums;
 }

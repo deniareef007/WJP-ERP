@@ -6,6 +6,7 @@ interface LetterheadOptions {
   docNumber: string;
   subLine?: string;
   margin?: number;
+  fontFamily?: string;
 }
 
 /**
@@ -15,7 +16,7 @@ interface LetterheadOptions {
  */
 export async function drawCompanyLetterhead(
   doc: jsPDF,
-  { title, docNumber, subLine, margin = 14 }: LetterheadOptions
+  { title, docNumber, subLine, margin = 14, fontFamily = 'helvetica' }: LetterheadOptions
 ): Promise<number> {
   const pageWidth = doc.internal.pageSize.getWidth();
 
@@ -42,34 +43,34 @@ export async function drawCompanyLetterhead(
 
   const brandTextX = logoX + logoWidth + 4.5;
   doc.setTextColor(18, 59, 93);
-  doc.setFont('helvetica', 'bold');
+  doc.setFont(fontFamily, 'bold');
   doc.setFontSize(12.5);
   doc.text('PT WINATA JAYA PACKINDO', brandTextX, 12.2);
 
   doc.setTextColor(71, 85, 105);
-  doc.setFont('helvetica', 'normal');
+  doc.setFont(fontFamily, 'normal');
   doc.setFontSize(8);
   doc.text('Solusi Kemasan Karton, Plastik, Label & Printing', brandTextX, 17);
 
   doc.setTextColor(2, 132, 199);
-  doc.setFont('helvetica', 'bold');
+  doc.setFont(fontFamily, 'bold');
   doc.setFontSize(8);
   doc.text('erp.wjp.co.id', brandTextX, 21.5);
 
   // Document Title & Number (right-aligned)
   doc.setTextColor(18, 59, 93);
-  doc.setFont('helvetica', 'bold');
+  doc.setFont(fontFamily, 'bold');
   doc.setFontSize(11.5);
   doc.text(title, pageWidth - margin, 12.2, { align: 'right' });
 
   doc.setTextColor(15, 23, 42);
-  doc.setFont('helvetica', 'bold');
+  doc.setFont(fontFamily, 'bold');
   doc.setFontSize(9.5);
   doc.text(docNumber, pageWidth - margin, 17.4, { align: 'right' });
 
   if (subLine) {
     doc.setTextColor(100, 116, 139);
-    doc.setFont('helvetica', 'normal');
+    doc.setFont(fontFamily, 'normal');
     doc.setFontSize(8);
     doc.text(subLine, pageWidth - margin, 22.2, { align: 'right' });
   }

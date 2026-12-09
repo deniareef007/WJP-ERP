@@ -27,6 +27,7 @@ import {
   isBootstrappedSuperAdminEmail,
   resolveEffectiveModules,
 } from '../utils/rbac';
+import { KpiCard } from './KpiCard';
 
 const MODULE_GROUPS: Array<'Utama' | 'Operasional' | 'Keuangan' | 'Master Data' | 'Sistem'> = [
   'Utama',
@@ -194,50 +195,31 @@ export function UserManagementView() {
       </div>
 
       {/* KPI Summary Cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-        <div className="bg-white border border-slate-200 rounded-2xl p-4">
-          <div className="flex items-center justify-between text-xs text-slate-500 font-semibold">
-            <span>Total Member Login</span>
-            <Users className="w-4 h-4 text-slate-400" />
-          </div>
-          <div className="text-2xl font-extrabold font-mono text-slate-900 mt-1.5">
-            {stats.total}
-          </div>
-          <div className="text-[11px] text-slate-500 mt-0.5">Terdaftar via Google Auth</div>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-2xl p-4">
-          <div className="flex items-center justify-between text-xs text-slate-500 font-semibold">
-            <span>Akun Aktif</span>
-            <UserCheck className="w-4 h-4 text-emerald-500" />
-          </div>
-          <div className="text-2xl font-extrabold font-mono text-emerald-700 mt-1.5">
-            {stats.active}
-          </div>
-          <div className="text-[11px] text-slate-500 mt-0.5">Dapat mengakses sistem ERP</div>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-2xl p-4">
-          <div className="flex items-center justify-between text-xs text-slate-500 font-semibold">
-            <span>Superadmin / Owner</span>
-            <ShieldCheck className="w-4 h-4 text-purple-500" />
-          </div>
-          <div className="text-2xl font-extrabold font-mono text-purple-700 mt-1.5">
-            {stats.privileged}
-          </div>
-          <div className="text-[11px] text-slate-500 mt-0.5">Hak kontrol &amp; approval</div>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-2xl p-4">
-          <div className="flex items-center justify-between text-xs text-slate-500 font-semibold">
-            <span>Dinonaktifkan</span>
-            <UserX className="w-4 h-4 text-rose-500" />
-          </div>
-          <div className="text-2xl font-extrabold font-mono text-rose-600 mt-1.5">
-            {stats.suspended}
-          </div>
-          <div className="text-[11px] text-slate-500 mt-0.5">Akses ERP dibekukan</div>
-        </div>
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <KpiCard
+          label="Total Member Login"
+          value={`${stats.total} Akun`}
+          tone="blue"
+          icon={<Users className="w-4 h-4" />}
+        />
+        <KpiCard
+          label="Akun Aktif"
+          value={`${stats.active} Akun`}
+          tone="emerald"
+          icon={<UserCheck className="w-4 h-4" />}
+        />
+        <KpiCard
+          label="Superadmin / Owner"
+          value={`${stats.privileged} Akun`}
+          tone="purple"
+          icon={<ShieldCheck className="w-4 h-4" />}
+        />
+        <KpiCard
+          label="Dinonaktifkan"
+          value={`${stats.suspended} Akun`}
+          tone="rose"
+          icon={<UserX className="w-4 h-4" />}
+        />
       </div>
 
       {/* Filter Bar */}

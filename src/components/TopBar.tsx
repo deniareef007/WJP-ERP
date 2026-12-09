@@ -29,13 +29,9 @@ const HEADER_META: Record<ModuleKey, { title: string; subtitle: string }> = {
     title: 'Inventory Gudang',
     subtitle: 'Saldo stok produk jadi, bahan baku, serta riwayat mutasi gudang real-time',
   },
-  production_pracetak: {
-    title: 'Produksi — Pra-Cetak (ACC Mockup)',
-    subtitle: 'Antrean SO paralel dengan Purchasing: Upload Mockup, ACC Mockup Klien, hingga Print Mockup & Film/Screen Siap',
-  },
   production_spk: {
     title: 'Produksi — SPK',
-    subtitle: 'Pantau kesiapan Bahan Baku & Pra-Cetak, cetak SPK, dan jalankan antrean produksi real-time',
+    subtitle: 'Pantau kesiapan Bahan Baku & Film/Afduk, cetak SPK, dan jalankan antrean produksi real-time',
   },
   delivery: {
     title: 'Delivery Order (DO)',

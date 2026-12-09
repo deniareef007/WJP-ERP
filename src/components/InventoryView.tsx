@@ -26,6 +26,7 @@ import {
   matchesPeriod,
 } from '../utils/formatters';
 import { computeAutoPoStatus } from '../utils/poStatus';
+import { KpiCard } from './KpiCard';
 
 interface InventoryViewProps {
   createSignal: number;
@@ -228,43 +229,31 @@ export function InventoryView({ createSignal }: InventoryViewProps) {
   return (
     <div className="space-y-6">
       {/* KPI Summary */}
-      <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <div className="text-xs font-semibold text-slate-500">Total Item Terdaftar</div>
-          <div className="text-2xl font-bold text-slate-900 font-mono tabular-nums mt-2">
-            {items.length} SKU
-          </div>
-          <div className="text-xs text-slate-500 mt-1">
-            {stats.finishedCount} Produk Jadi · {stats.rawCount} Bahan Baku
-          </div>
-        </div>
-        <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <div className="text-xs font-semibold text-slate-500">Total Valuasi Stok (HPP)</div>
-          <div className="text-2xl font-bold text-amber-700 font-mono tabular-nums mt-2">
-            {formatCompactIDR(stats.totalValue)}
-          </div>
-          <div className="text-xs text-slate-500 mt-1">Dihitung otomatis dari HPP Master</div>
-        </div>
-        <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <div className="text-xs font-semibold text-slate-500">Item di Bawah Minimum</div>
-          <div
-            className={`text-2xl font-bold font-mono tabular-nums mt-2 ${
-              stats.lowStock > 0 ? 'text-rose-600' : 'text-emerald-600'
-            }`}
-          >
-            {stats.lowStock} Item
-          </div>
-          <div className="text-xs text-slate-500 mt-1">
-            {stats.lowStock > 0 ? 'Perlu pengadaan atau produksi segera' : 'Semua stok aman'}
-          </div>
-        </div>
-        <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <div className="text-xs font-semibold text-slate-500">Riwayat Mutasi Tercatat</div>
-          <div className="text-2xl font-bold text-slate-900 font-mono tabular-nums mt-2">
-            {periodMovements.length} Log
-          </div>
-          <div className="text-xs text-slate-500 mt-1">Masuk, keluar, &amp; otomatis produksi</div>
-        </div>
+      <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <KpiCard
+          label="Total Item Terdaftar"
+          value={`${formatNumber(items.length)} SKU`}
+          tone="blue"
+          icon={<Boxes className="w-4 h-4" />}
+        />
+        <KpiCard
+          label="Total Valuasi Stok (HPP)"
+          value={formatCompactIDR(stats.totalValue)}
+          tone="amber"
+          icon={<PackageCheck className="w-4 h-4" />}
+        />
+        <KpiCard
+          label="Item di Bawah Minimum"
+          value={`${formatNumber(stats.lowStock)} Item`}
+          tone={stats.lowStock > 0 ? 'rose' : 'emerald'}
+          icon={<AlertCircle className="w-4 h-4" />}
+        />
+        <KpiCard
+          label="Riwayat Mutasi Tercatat"
+          value={`${formatNumber(periodMovements.length)} Log`}
+          tone="indigo"
+          icon={<History className="w-4 h-4" />}
+        />
       </section>
 
       {/* Banner Antrean Bahan Konsumen Makloon Masuk */}

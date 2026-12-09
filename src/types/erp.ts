@@ -16,7 +16,6 @@ export type ModuleKey =
   | 'sales_order'
   | 'purchasing'
   | 'inventory'
-  | 'production_pracetak'
   | 'production_spk'
   | 'delivery'
   | 'mobile_mode'
@@ -57,8 +56,16 @@ export type PoCategory =
   | 'Offset & Printing'
   | 'Sample';
 export type PrintSidesType = '1 Sisi' | '2 Sisi' | '3 Sisi' | '4 Sisi' | 'Full Color' | 'Custom';
+export type MockupApprovalStatus = 'draft_revision' | 'acc_final';
+export type FilmAfdukStatus = 'waiting_film' | 'processing_film' | 'film_ready';
 export type PoPaymentStatus = 'Belum Bayar' | 'DP Masuk' | 'Lunas';
-export type PoOrderType = 'regular' | 'makloon_masuk';
+export type PoOrderType = 'regular' | 'makloon_masuk' | 'offset_printing';
+
+export interface MockupSnapshot {
+  fileName: string;
+  dataUrl: string;
+  capturedAt?: string;
+}
 export type PurchasingType =
   | 'job_order'
   | 'makloon_jasa_subkon'
@@ -90,6 +97,7 @@ export type UserRole =
   | 'superadmin'
   | 'admin'
   | 'sales'
+  | 'designer'
   | 'purchasing'
   | 'produksi'
   | 'gudang'
@@ -267,6 +275,24 @@ export interface CustomerPo {
   poDate: string;
   dueDate: string;
   designNotes: string;
+  // Tahap 1: Mockup & Spesifikasi Desain (Buat Penawaran)
+  designInkColors?: string;
+  designPrintPosition?: string;
+  designPrintAreaSize?: string;
+  designRepeatOrPlain?: boolean;
+  mockupStatus?: MockupApprovalStatus;
+  mockupApprovedAt?: string;
+  mockupApprovedBy?: string;
+  // Snapshot otomatis tersalin saat Penawaran dikonversi ke Sales Order
+  finalMockupSnapshot?: MockupSnapshot | null;
+  convertedToSoAt?: string;
+  // Tahap 2: Kontrol Cetak Film / Afduk & Produksi (Sales Order & SPK)
+  filmAfdukStatus?: FilmAfdukStatus;
+  filmAfdukUpdatedAt?: string;
+  filmAfdukUpdatedBy?: string;
+  printCompleted?: boolean;
+  printCompletedAt?: string;
+  printCompletedBy?: string;
   status: PoStatus;
   financeApproved?: boolean;
   ownerApproved?: boolean;
@@ -309,9 +335,11 @@ export interface PurchasingOrder {
   purchaseType?: PurchasingType;
   poId?: string;
   poNumber?: string;
+  poItemIndex?: number;
   subconStage?: SubconStage;
   supplierId: string;
   itemId: string;
+  itemName?: string;
   qty: number;
   unitCost: number;
   totalAmount: number;
@@ -374,6 +402,18 @@ export interface ProductionOrder {
   status: ProductionStatus;
   deadline: string;
   notes: string;
+  // Salinan otomatis Mockup Final & Spesifikasi Desain dari Sales Order
+  mockupImageDataUrl?: string;
+  mockupImageFileName?: string;
+  designInkColors?: string;
+  designPrintPosition?: string;
+  designPrintAreaSize?: string;
+  designNotes?: string;
+  designRepeatOrPlain?: boolean;
+  // Tahap 2: Status Pembuatan Film / Afduk real-time
+  filmAfdukStatus?: FilmAfdukStatus;
+  filmAfdukUpdatedAt?: string;
+  filmAfdukUpdatedBy?: string;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }

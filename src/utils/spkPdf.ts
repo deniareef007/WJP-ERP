@@ -1,7 +1,19 @@
 import { jsPDF } from 'jspdf';
-import { MasterBom, MasterItem, MasterMachine, ProductionOrder } from '../types/erp';
+import {
+  CustomerPo,
+  MasterBom,
+  MasterItem,
+  MasterMachine,
+  ProductionOrder,
+} from '../types/erp';
 import { formatDateID, formatNumber } from './formatters';
 import { drawCompanyLetterhead } from './pdfHeader';
+import {
+  FILM_AFDUK_STATUS_META,
+  getDesignSpecsList,
+  isRepeatOrPlainOrder,
+  resolveSpkFilmAfdukStatus,
+} from './praCetak';
 
 interface ExportSpkPdfParams {
   order: ProductionOrder;
@@ -9,6 +21,8 @@ interface ExportSpkPdfParams {
   machine?: MasterMachine;
   bom?: MasterBom;
   itemsById: Record<string, MasterItem>;
+  linkedPo?: CustomerPo;
+  mockupDataUrl?: string;
 }
 
 const SPK_STATUS_LABEL: Record<ProductionOrder['status'], string> = {
@@ -24,6 +38,8 @@ export async function downloadSpkPdf({
   machine,
   bom,
   itemsById,
+  linkedPo,
+  mockupDataUrl,
 }: ExportSpkPdfParams): Promise<void> {
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
@@ -80,7 +96,80 @@ export async function downloadSpkPdf({
     doc.text(line, rightX, y + 12 + i * 5);
   });
 
-  y += 40;
+  y += 38;
+
+  // Mockup Final & Spesifikasi Desain Section
+  const filmStatus = resolveSpkFilmAfdukStatus(order, linkedPo);
+  const filmStatusLabel = FILM_AFDUK_STATUS_META[filmStatus].label;
+  const repeatOrPlain =
+    Boolean(order.designRepeatOrPlain) ||
+    (linkedPo ? isRepeatOrPlainOrder(linkedPo) : false);
+  const designSpecs = getDesignSpecsList({
+    designInkColors: order.designInkColors ?? linkedPo?.designInkColors,
+    designPrintPosition: order.designPrintPosition ?? linkedPo?.designPrintPosition,
+    designPrintAreaSize: order.designPrintAreaSize ?? linkedPo?.designPrintAreaSize,
+    designNotes: order.designNotes ?? linkedPo?.designNotes,
+  });
+  const effectiveMockupUrl =
+    mockupDataUrl || order.mockupImageDataUrl || linkedPo?.finalMockupSnapshot?.dataUrl;
+
+  const hasMockupSection = Boolean(effectiveMockupUrl) || designSpecs.length > 0 || repeatOrPlain;
+  const boxHeight = effectiveMockupUrl ? 40 : Math.max(22, 14 + designSpecs.length * 4.5);
+
+  doc.setDrawColor(226, 232, 240);
+  doc.setFillColor(248, 250, 252);
+  doc.roundedRect(margin, y, contentWidth, boxHeight, 2, 2, 'FD');
+
+  doc.setTextColor(71, 85, 105);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8);
+  doc.text('MOCKUP FINAL & SPESIFIKASI DESAIN (PRA-CETAK)', margin + 4, y + 5.5);
+
+  const textColWidth = effectiveMockupUrl ? contentWidth - 46 : contentWidth - 8;
+  doc.setTextColor(15, 23, 42);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8);
+  doc.text(`Status Film / Afduk : ${filmStatusLabel}`, margin + 4, y + 11);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.8);
+  let specY = y + 15.5;
+  if (repeatOrPlain) {
+    doc.text('Tipe Desain         : Repeat Order (Desain Lama) / Produk Polos', margin + 4, specY);
+    specY += 4.5;
+  }
+  if (designSpecs.length > 0) {
+    designSpecs.forEach((spec) => {
+      if (specY > y + boxHeight - 2.5) return;
+      const line = `${spec.label}: ${spec.value}`;
+      const wrapped = doc.splitTextToSize(line, textColWidth);
+      doc.text(wrapped[0] || line, margin + 4, specY);
+      specY += 4.5;
+    });
+  } else if (!hasMockupSection) {
+    doc.setTextColor(100, 116, 139);
+    doc.text('Belum ada spesifikasi desain khusus.', margin + 4, specY);
+  }
+
+  if (effectiveMockupUrl && effectiveMockupUrl.startsWith('data:image/')) {
+    try {
+      const imgFormat = effectiveMockupUrl.includes('image/png')
+        ? 'PNG'
+        : effectiveMockupUrl.includes('image/webp')
+        ? 'WEBP'
+        : 'JPEG';
+      const imgX = margin + contentWidth - 38;
+      const imgY = y + 3;
+      doc.setDrawColor(203, 213, 225);
+      doc.setFillColor(255, 255, 255);
+      doc.rect(imgX, imgY, 34, 34, 'FD');
+      doc.addImage(effectiveMockupUrl, imgFormat, imgX + 1, imgY + 1, 32, 32, undefined, 'FAST');
+    } catch {
+      // Skip image embedding if jsPDF rejects unsupported format
+    }
+  }
+
+  y += boxHeight + 6;
 
   // BOM Table
   doc.setTextColor(18, 59, 93);
