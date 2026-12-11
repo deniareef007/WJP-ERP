@@ -9,9 +9,9 @@ import {
   Eye,
   FileDown,
   FileText,
-  Film,
   ImagePlus,
   Lock,
+  PackageCheck,
   Palette,
   Phone,
   Plus,
@@ -26,7 +26,6 @@ import {
 import { useErp } from '../context/ErpContext';
 import {
   CustomerPo,
-  FilmAfdukStatus,
   MockupApprovalStatus,
   PoCategory,
   PoOrderType,
@@ -46,15 +45,12 @@ import { downloadPenawaranPdf } from '../utils/penawaranPdf';
 import { computePenawaranStatus } from '../utils/penawaranStatus';
 import { computeAutoPoStatus } from '../utils/poStatus';
 import {
-  FILM_AFDUK_STATUS_META,
   MOCKUP_STATUS_META,
   getDesignSpecsList,
   isRepeatOrPlainOrder,
-  resolveFilmAfdukStatus,
   resolveMockupStatus,
   resolvePrimaryMockupImage,
 } from '../utils/praCetak';
-import { FilmAfdukControl } from './FilmAfdukControl';
 import { KpiCard } from './KpiCard';
 
 interface PurchaseOrderViewProps {
@@ -114,9 +110,9 @@ export function PurchaseOrderView({
     saveCustomerPo,
     updatePoQuickField,
     convertPenawaranToSalesOrder,
-    updateFilmAfdukStatus,
     uploadPraCetakMockupImage,
     deletePraCetakMockupImage,
+    receiveCustomerMakloonMaterial,
     deleteCustomerPo,
     pushToast,
     selectedMonth,
@@ -136,7 +132,6 @@ export function PurchaseOrderView({
   const [editingPo, setEditingPo] = useState<CustomerPo | null>(null);
   const [detailPoId, setDetailPoId] = useState<string | null>(null);
   const [convertingPoId, setConvertingPoId] = useState<string | null>(null);
-  const [updatingFilmPoId, setUpdatingFilmPoId] = useState<string | null>(null);
   const [productSearchFilter, setProductSearchFilter] = useState('');
   const [brandDropdownOpen, setBrandDropdownOpen] = useState(false);
   const [rowProductFilters, setRowProductFilters] = useState<
@@ -174,7 +169,29 @@ export function PurchaseOrderView({
   const [quickPoStatus, setQuickPoStatus] = useState<PoStatus>('draft');
   const [quickPaymentStatus, setQuickPaymentStatus] = useState<PoPaymentStatus>('Belum Bayar');
   const [savingQuickStatus, setSavingQuickStatus] = useState<boolean>(false);
+  const [makloonReceiptPo, setMakloonReceiptPo] = useState<CustomerPo | null>(null);
+  const [makloonReceiptItemName, setMakloonReceiptItemName] = useState<string>('');
+  const [makloonReceiptQty, setMakloonReceiptQty] = useState<number>(1);
+  const [makloonReceiptDate, setMakloonReceiptDate] = useState<string>(getTodayISO());
+  const [makloonReceiptNotes, setMakloonReceiptNotes] = useState<string>('');
+  const [savingMakloonReceipt, setSavingMakloonReceipt] = useState<boolean>(false);
   const rowDesignInputRefs = useRef<Record<number, HTMLInputElement | null>>({});
+
+  const openMakloonReceiptModal = (po: CustomerPo) => {
+    const firstItem = po.items[0];
+    const master = firstItem?.itemId ? itemsById[firstItem.itemId] : undefined;
+    const defaultItemName =
+      po.customerMaterialItemName ||
+      master?.name ||
+      firstItem?.customItemName ||
+      `Bahan Titipan ${po.brandName || po.poNumber}`;
+    const totalOrdered = po.items.reduce((s, row) => s + (Number(row.qty) || 0), 0);
+    setMakloonReceiptPo(po);
+    setMakloonReceiptItemName(defaultItemName);
+    setMakloonReceiptQty(Math.max(1, totalOrdered || Number(po.customerMaterialQty) || 1));
+    setMakloonReceiptDate(po.customerMaterialReceivedAt || getTodayISO());
+    setMakloonReceiptNotes(po.customerMaterialNotes || '');
+  };
   const modalMockupInputRef = useRef<HTMLInputElement | null>(null);
   const brandPickerRef = useRef<HTMLDivElement | null>(null);
 
@@ -208,16 +225,6 @@ export function PurchaseOrderView({
       await convertPenawaranToSalesOrder(po.id);
     } finally {
       setConvertingPoId(null);
-    }
-  };
-
-  const handleQuickFilmStatus = async (poId: string, next: FilmAfdukStatus) => {
-    if (updatingFilmPoId) return;
-    setUpdatingFilmPoId(poId);
-    try {
-      await updateFilmAfdukStatus({ poId }, next);
-    } finally {
-      setUpdatingFilmPoId(null);
     }
   };
 
@@ -984,26 +991,22 @@ export function PurchaseOrderView({
       {/* Table */}
       <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs border-collapse">
+          <table className="w-full min-w-max text-left text-[11px] border-collapse">
             <thead className="bg-[#123b5d] text-white">
               <tr>
-                <th className="px-3 py-3 font-semibold whitespace-nowrap">
+                <th className="px-2.5 py-2.5 font-semibold whitespace-nowrap">
                   {isPenawaran ? 'No. Penawaran' : 'No. PO'}
                 </th>
-                <th className="px-3 py-3 font-semibold whitespace-nowrap">
+                <th className="px-2.5 py-2.5 font-semibold whitespace-nowrap">
                   {isPenawaran ? 'Tanggal Penawaran' : 'Tanggal PO'}
                 </th>
-                <th className="px-3 py-3 font-semibold whitespace-nowrap">Nama CS</th>
-                <th className="px-3 py-3 font-semibold whitespace-nowrap">Nama PIC</th>
-                <th className="px-3 py-3 font-semibold whitespace-nowrap">Brand</th>
-                <th className="px-3 py-3 font-semibold whitespace-nowrap">Artikel</th>
-                <th className="px-3 py-3 font-semibold whitespace-nowrap">No. WhatsApp / Kontak</th>
-                <th className="px-3 py-3 font-semibold whitespace-nowrap">Kategori Order</th>
-                <th
-                  className={`px-3 py-3 font-semibold whitespace-nowrap ${
-                    isPenawaran ? 'min-w-[230px]' : 'min-w-[300px]'
-                  }`}
-                >
+                <th className="px-2.5 py-2.5 font-semibold whitespace-nowrap">Nama CS</th>
+                <th className="px-2.5 py-2.5 font-semibold whitespace-nowrap">Nama PIC</th>
+                <th className="px-2.5 py-2.5 font-semibold whitespace-nowrap">Brand</th>
+                <th className="px-2.5 py-2.5 font-semibold whitespace-nowrap">Artikel</th>
+                <th className="px-2.5 py-2.5 font-semibold whitespace-nowrap">No. WhatsApp / Kontak</th>
+                <th className="px-2.5 py-2.5 font-semibold whitespace-nowrap">Kategori Order</th>
+                <th className="px-2.5 py-2.5 font-semibold whitespace-nowrap min-w-[260px]">
                   Produk / Jenis Kemasan
                 </th>
                 <th className="px-3 py-3 font-semibold text-right whitespace-nowrap">Qty (Pcs)</th>
@@ -1027,13 +1030,13 @@ export function PurchaseOrderView({
                 {isPenawaran && (
                   <th className="px-3 py-3 font-semibold whitespace-nowrap">Status Penawaran</th>
                 )}
-                <th className="px-3 py-3 font-semibold whitespace-nowrap min-w-[220px]">
-                  Mockup &amp; Spesifikasi Desain
-                </th>
-                {!isPenawaran && (
-                  <th className="px-3 py-3 font-semibold whitespace-nowrap">
-                    Status PO &amp; Film / Afduk
+                {isPenawaran && (
+                  <th className="px-3 py-3 font-semibold whitespace-nowrap min-w-[220px]">
+                    Mockup &amp; Spesifikasi Desain
                   </th>
+                )}
+                {!isPenawaran && (
+                  <th className="px-3 py-3 font-semibold whitespace-nowrap">Status SO</th>
                 )}
                 <th className="px-3 py-3 font-semibold text-right whitespace-nowrap">Aksi</th>
               </tr>
@@ -1089,32 +1092,34 @@ export function PurchaseOrderView({
                       }`}
                     >
                       {/* No. Penawaran / PO */}
-                      <td className="px-3 py-2.5 font-mono font-bold text-slate-900 whitespace-nowrap">
-                        <div>{po.poNumber}</div>
-                        {po.orderType === 'makloon_masuk' ? (
-                          <div className="mt-1 inline-flex items-center px-1.5 py-0.5 rounded bg-teal-50 border border-teal-200 text-teal-800 font-sans text-[10px] font-bold">
-                            Makloon Masuk
-                          </div>
-                        ) : po.orderType === 'offset_printing' ? (
-                          <div className="mt-1 inline-flex items-center px-1.5 py-0.5 rounded bg-violet-50 border border-violet-200 text-violet-800 font-sans text-[10px] font-bold">
-                            Offset / Printing
-                          </div>
-                        ) : null}
+                      <td className="px-2.5 py-2 font-mono font-bold text-slate-900 whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
+                          <span>{po.poNumber}</span>
+                          {po.orderType === 'makloon_masuk' ? (
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-teal-50 border border-teal-200 text-teal-800 font-sans text-[10px] font-bold">
+                              Makloon Masuk
+                            </span>
+                          ) : po.orderType === 'offset_printing' ? (
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-violet-50 border border-violet-200 text-violet-800 font-sans text-[10px] font-bold">
+                              Offset / Printing
+                            </span>
+                          ) : null}
+                        </div>
                       </td>
 
                       {/* Tanggal Penawaran / PO */}
-                      <td className="px-3 py-2.5 font-mono text-slate-700 whitespace-nowrap">
+                      <td className="px-2.5 py-2 font-mono text-slate-700 whitespace-nowrap">
                         {formatDateID(po.poDate)}
                       </td>
 
                       {/* Nama CS (Dropdown otomatisasi dari Master Karyawan) */}
-                      <td className="px-3 py-2 whitespace-nowrap">
+                      <td className="px-2.5 py-1.5 whitespace-nowrap">
                         <select
                           value={po.salesId}
                           onChange={(e) =>
                             void updatePoQuickField(po.id, { salesId: e.target.value })
                           }
-                          className="px-2 py-1 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-800 cursor-pointer max-w-[155px]"
+                          className="px-2 py-1 rounded-lg border border-slate-200 bg-white text-[11px] font-medium text-slate-800 cursor-pointer"
                         >
                           <option value="">-- Pilih CS --</option>
                           {csEmployees.map((emp) => (
@@ -1126,57 +1131,52 @@ export function PurchaseOrderView({
                       </td>
 
                       {/* Nama PIC */}
-                      <td className="px-3 py-2.5 whitespace-nowrap">
-                        <div className="font-semibold text-slate-900">
+                      <td className="px-2.5 py-2 whitespace-nowrap">
+                        <span className="font-semibold text-slate-900">
                           {po.picName || cust?.name || '-'}
-                        </div>
+                        </span>
                         {cust?.code && (
-                          <div className="text-[10px] font-mono text-slate-400">{cust.code}</div>
+                          <span className="ml-1.5 text-[10px] font-mono text-slate-400">
+                            ({cust.code})
+                          </span>
                         )}
                       </td>
 
                       {/* Brand (1 PO = 1 Brand) */}
-                      <td className="px-3 py-2.5 whitespace-nowrap">
-                        <div className="font-bold text-blue-700">{po.brandName || '-'}</div>
-                        {matchedOutlet?.address && (
-                          <div
-                            className="text-[11px] text-slate-400 truncate max-w-[190px]"
-                            title={matchedOutlet.address}
-                          >
-                            {matchedOutlet.address}
-                          </div>
-                        )}
+                      <td
+                        className="px-2.5 py-2 whitespace-nowrap"
+                        title={matchedOutlet?.address || undefined}
+                      >
+                        <span className="font-bold text-blue-700">{po.brandName || '-'}</span>
                       </td>
 
                       {/* Artikel */}
-                      <td className="px-3 py-2.5 whitespace-nowrap text-slate-700">
+                      <td className="px-2.5 py-2 whitespace-nowrap text-slate-700">
                         {po.items.some((entry) => entry.artikel) ? (
                           <div className="space-y-1">
                             {po.items.map((entry, itemIdx) => (
-                              <div key={itemIdx} className="font-medium text-slate-800">
+                              <div key={itemIdx} className="font-medium text-slate-800 whitespace-nowrap">
                                 {entry.artikel || <span className="text-slate-400">-</span>}
                               </div>
                             ))}
                           </div>
                         ) : po.artikel ? (
-                          <span className="font-medium text-slate-800">{po.artikel}</span>
+                          <span className="font-medium text-slate-800 whitespace-nowrap">{po.artikel}</span>
                         ) : (
                           <span className="text-slate-400">-</span>
                         )}
                       </td>
 
                       {/* No. WhatsApp / Kontak (Live dari Master Konsumen) */}
-                      <td className="px-3 py-2.5 font-mono text-slate-700 whitespace-nowrap">
+                      <td className="px-2.5 py-2 font-mono text-slate-700 whitespace-nowrap">
                         {cust?.phone ? (
-                          <div>
-                            <span className="inline-flex items-center gap-1">
-                              <Phone className="w-3 h-3 text-emerald-600" />
-                              {cust.phone}
-                            </span>
+                          <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                            <Phone className="w-3 h-3 text-emerald-600 shrink-0" />
+                            <span>{cust.phone}</span>
                             {cust.secondPhone && (
-                              <div className="text-[10px] text-slate-400">{cust.secondPhone}</div>
+                              <span className="text-[10px] text-slate-400">· {cust.secondPhone}</span>
                             )}
-                          </div>
+                          </span>
                         ) : (
                           <span className="text-slate-400">-</span>
                         )}
@@ -1215,11 +1215,7 @@ export function PurchaseOrderView({
                       </td>
 
                       {/* Produk / Jenis Kemasan (Variatif ditarik dari Master Barang) */}
-                      <td
-                        className={`px-3 py-2.5 ${
-                          !isPenawaran ? 'whitespace-nowrap' : ''
-                        }`}
-                      >
+                      <td className="px-2.5 py-2 whitespace-nowrap">
                         <div className="space-y-1">
                           {po.items.map((entry, itemIdx) => {
                             const prod = entry.itemId ? itemsById[entry.itemId] : null;
@@ -1234,40 +1230,17 @@ export function PurchaseOrderView({
                                   entry.customItemName ? ' (LAINNYA · Input Manual)' : ''
                                 }${entry.printSides ? ` — ${entry.printSides}` : ''}`;
 
-                            if (!isPenawaran) {
-                              return (
-                                <div
-                                  key={itemIdx}
-                                  title={fullTooltip}
-                                  className="flex items-center gap-1.5 text-slate-800 leading-snug whitespace-nowrap"
-                                >
-                                  <span className="font-semibold whitespace-nowrap">
-                                    {displayName}
-                                  </span>
-                                  {entry.printSides && (
-                                    <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200 text-[10px] font-semibold leading-none whitespace-nowrap shrink-0">
-                                      {entry.printSides}
-                                    </span>
-                                  )}
-                                </div>
-                              );
-                            }
-
                             return (
-                              <div key={itemIdx} className="text-slate-800 leading-snug">
-                                <span className="font-semibold">{displayName}</span>
-                                {prod ? (
-                                  <span className="text-[10px] text-slate-500 ml-1">
-                                    ({prod.sku}
-                                    {prod.ukuran && prod.ukuran !== '-' ? ` · ${prod.ukuran}` : ''})
-                                  </span>
-                                ) : entry.customItemName ? (
-                                  <span className="text-[10px] text-slate-500 ml-1">
-                                    (LAINNYA · Input Manual)
-                                  </span>
-                                ) : null}
+                              <div
+                                key={itemIdx}
+                                title={fullTooltip}
+                                className="flex items-center gap-1.5 text-slate-800 leading-snug whitespace-nowrap"
+                              >
+                                <span className="font-semibold whitespace-nowrap">
+                                  {displayName}
+                                </span>
                                 {entry.printSides && (
-                                  <span className="ml-1.5 inline-block px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200 text-[10px] font-semibold">
+                                  <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200 text-[10px] font-semibold leading-none whitespace-nowrap shrink-0">
                                     {entry.printSides}
                                   </span>
                                 )}
@@ -1504,8 +1477,9 @@ export function PurchaseOrderView({
                         </td>
                       )}
 
-                      {/* Mockup & Spesifikasi Desain (Tahap 1 di Penawaran / Salinan Final di SO) */}
-                      <td className="px-3 py-2.5 text-slate-600 max-w-[270px]">
+                      {/* Mockup & Spesifikasi Desain (Hanya di tabel Penawaran) */}
+                      {isPenawaran && (
+                        <td className="px-2.5 py-2 text-slate-600 whitespace-nowrap">
                         {(() => {
                           const rowImgs = designImagesByPoId[po.id] || [];
                           const primaryMockup = resolvePrimaryMockupImage(po, rowImgs);
@@ -1691,30 +1665,31 @@ export function PurchaseOrderView({
                             </div>
                           );
                         })()}
-                      </td>
+                        </td>
+                      )}
 
-                      {/* Status Sales Order Otomatis (In Production -> Shipped -> Completed) */}
+                      {/* Status Sales Order Otomatis (Waiting Material -> In Production -> Shipped -> Menunggu Pelunasan -> Done) */}
                       {!isPenawaran && (
                         <td className="px-3 py-2.5 whitespace-nowrap">
-                          <div className="space-y-1.5 min-w-[235px]">
+                          <div className="space-y-1">
                             <div className="flex flex-wrap items-center gap-1.5">
                               <span
-                                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-bold ${autoStatus.badgeClass}`}
+                                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-bold whitespace-nowrap ${autoStatus.badgeClass}`}
                               >
-                                {autoStatus.mappedPoStatus === 'completed' ? (
+                                {autoStatus.code === 'close' ? (
                                   <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                                ) : autoStatus.mappedPoStatus === 'in_production' ? (
-                                  <Film className="w-3.5 h-3.5 shrink-0" />
+                                ) : autoStatus.code === 'open_produksi' ? (
+                                  <Clock className="w-3.5 h-3.5 shrink-0" />
                                 ) : null}
                                 <span>{autoStatus.label}</span>
                               </span>
 
-                              {autoStatus.mappedPoStatus === 'shipped' && !autoStatus.isPaidInFull && (
+                              {autoStatus.code === 'menunggu_pelunasan' && !autoStatus.isPaidInFull && (
                                 <button
                                   type="button"
                                   onClick={() => openQuickStatusModal(po)}
-                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-600 text-white hover:bg-emerald-700 text-[10px] font-bold cursor-pointer"
-                                  title="Catat pelunasan sisa tagihan agar SO otomatis Completed"
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-600 text-white hover:bg-emerald-700 text-[10px] font-bold cursor-pointer whitespace-nowrap"
+                                  title="Catat pelunasan sisa tagihan agar SO otomatis Done"
                                 >
                                   <Wallet className="w-3 h-3 shrink-0" />
                                   Bayar Sisa
@@ -1722,100 +1697,36 @@ export function PurchaseOrderView({
                               )}
                             </div>
 
-                            {autoStatus.subLabel && (
-                              <div className="text-[10px] font-semibold text-slate-600">
-                                {autoStatus.subLabel}
-                              </div>
-                            )}
-
-                            {/* 2 Tahap Produksi: Film Ready & Selesai Cetak */}
-                            <div className="flex flex-wrap items-center gap-1 text-[10px]">
-                              <span
-                                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border font-semibold ${
-                                  autoStatus.filmReady
-                                    ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                                    : 'bg-slate-50 border-slate-200 text-slate-500'
-                                }`}
-                              >
-                                {autoStatus.filmReady ? '✓' : '○'} Film Ready
-                              </span>
-                              <span
-                                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border font-semibold ${
-                                  autoStatus.printCompleted
-                                    ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                                    : 'bg-slate-50 border-slate-200 text-slate-500'
-                                }`}
-                              >
-                                {autoStatus.printCompleted ? '✓' : '○'} Selesai Cetak
-                              </span>
+                            <div
+                              className={`text-[10px] font-mono whitespace-nowrap ${
+                                autoStatus.processDays > 10
+                                  ? 'text-rose-600 font-bold'
+                                  : 'text-slate-500 font-medium'
+                              }`}
+                            >
+                              Proses: {autoStatus.processDays} hari
                             </div>
 
-                            <div className="text-[10px] text-slate-500 font-mono">
-                              Kirim: {formatNumber(autoStatus.deliveredQty)} /{' '}
-                              {formatNumber(autoStatus.orderedQty)} Pcs
-                            </div>
+                            {autoStatus.isMakloonMasuk &&
+                              !autoStatus.customerMaterialReceived &&
+                              po.materialProcurementStatus !== 'ready' && (
+                                <div>
+                                  <button
+                                    type="button"
+                                    onClick={() => openMakloonReceiptModal(po)}
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-teal-600 text-white hover:bg-teal-700 text-[10px] font-semibold cursor-pointer whitespace-nowrap"
+                                  >
+                                    <PackageCheck className="w-3 h-3 shrink-0" />
+                                    Konfirmasi Barang Tiba
+                                  </button>
+                                </div>
+                              )}
+
                             {autoStatus.titipGudangQty > 0 && (
-                              <div className="text-[10px] font-semibold text-purple-700">
-                                Titip Gudang Klien: {formatNumber(autoStatus.titipGudangQty)} Pcs
+                              <div className="text-[10px] font-semibold text-purple-700 whitespace-nowrap">
+                                Titip Gudang: {formatNumber(autoStatus.titipGudangQty)} Pcs
                               </div>
                             )}
-                            {autoStatus.isMakloonMasuk ? (
-                              <div className="text-[10px] space-y-0.5 pt-0.5 border-t border-slate-100">
-                                <div className="font-semibold text-teal-800">
-                                  Tidak Perlu Purchasing Bahan
-                                </div>
-                                {autoStatus.customerMaterialReceived ? (
-                                  <div className="font-semibold text-emerald-700">
-                                    Bahan Konsumen Diterima (HPP Rp0)
-                                    {po.customerMaterialQty ? ` · ${formatNumber(po.customerMaterialQty)} Pcs` : ''}
-                                  </div>
-                                ) : (
-                                  <div className="font-semibold text-amber-700">
-                                    Menunggu Terima Bahan Konsumen di Inventory
-                                  </div>
-                                )}
-                                {autoStatus.jobOrderHpp > 0 && (
-                                  <div className="font-mono text-slate-600">
-                                    HPP Subkon/SO: {formatIDR(autoStatus.jobOrderHpp)}
-                                  </div>
-                                )}
-                              </div>
-                            ) : (
-                              (autoStatus.procurementReady || autoStatus.jobOrderHpp > 0) && (
-                                <div className="text-[10px] space-y-0.5 pt-0.5 border-t border-slate-100">
-                                  {autoStatus.procurementReady ? (
-                                    <div className="font-semibold text-emerald-700">
-                                      Bahan Baku Siap / Tiba
-                                    </div>
-                                  ) : (
-                                    <div className="font-semibold text-amber-700">
-                                      Pengadaan Bahan Job-Order
-                                    </div>
-                                  )}
-                                  {autoStatus.jobOrderHpp > 0 && (
-                                    <div className="font-mono text-slate-600">
-                                      HPP SO: {formatIDR(autoStatus.jobOrderHpp)}
-                                    </div>
-                                  )}
-                                </div>
-                              )
-                            )}
-                            {/* Kontrol Cetak Film / Afduk 1-klik di Sales Order */}
-                            <div className="pt-1.5 mt-1 border-t border-slate-100 min-w-[235px]">
-                              <div className="text-[10px] font-bold text-slate-600 mb-1 flex items-center gap-1">
-                                <Film className="w-3 h-3 text-indigo-600" />
-                                Film / Afduk:
-                                <span className="text-slate-800">
-                                  {FILM_AFDUK_STATUS_META[resolveFilmAfdukStatus(po)].shortLabel}
-                                </span>
-                              </div>
-                              <FilmAfdukControl
-                                status={resolveFilmAfdukStatus(po)}
-                                busy={updatingFilmPoId === po.id}
-                                size="xs"
-                                onChange={(next) => handleQuickFilmStatus(po.id, next)}
-                              />
-                            </div>
                           </div>
                         </td>
                       )}
@@ -1830,7 +1741,7 @@ export function PurchaseOrderView({
                             title={
                               isPenawaran
                                 ? 'Lihat Detail Penawaran & Mockup'
-                                : 'Lihat Detail Sales Order, Mockup & Kontrol Film/Afduk'
+                                : 'Lihat Detail Sales Order & Mockup'
                             }
                           >
                             <Eye className="w-4 h-4" />
@@ -1873,11 +1784,10 @@ export function PurchaseOrderView({
                                   variant: 'info',
                                 });
                               }}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100 text-[11px] font-semibold cursor-pointer"
+                              className="p-1.5 rounded-lg text-amber-700 hover:bg-amber-50 cursor-pointer"
                               title="Kembalikan ke Penawaran"
                             >
-                              <RotateCcw className="w-3.5 h-3.5" />
-                              Kembalikan ke Penawaran
+                              <RotateCcw className="w-4 h-4" />
                             </button>
                           )}
                           <button
@@ -3070,7 +2980,6 @@ export function PurchaseOrderView({
         const repeatPlain = isRepeatOrPlainOrder(detailPo);
         const allImgs = designImagesByPoId[detailPo.id] || [];
         const primaryMockup = resolvePrimaryMockupImage(detailPo, allImgs);
-        const filmStatus = resolveFilmAfdukStatus(detailPo);
         const sisa = Math.max(0, (Number(detailPo.totalAmount) || 0) - (Number(detailPo.dpAmount) || 0));
 
         return (
@@ -3412,29 +3321,6 @@ export function PurchaseOrderView({
                         </div>
                       </div>
                     </div>
-                  </div>
-                )}
-
-                {/* Tahap 2: Kontrol Cetak Film / Afduk (di Sales Order) */}
-                {(!isPenawaran || pStatus.eligibleForSalesOrder) && (
-                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-4 space-y-2.5">
-                    <div className="font-bold text-slate-900 flex items-center gap-1.5">
-                      <Film className="w-4 h-4 text-emerald-700" />
-                      Kontrol Cetak Film / Afduk
-                    </div>
-                    <FilmAfdukControl
-                      status={filmStatus}
-                      busy={updatingFilmPoId === detailPo.id}
-                      size="md"
-                      showHeader
-                      updatedAt={detailPo.filmAfdukUpdatedAt}
-                      updatedBy={detailPo.filmAfdukUpdatedBy}
-                      onChange={(next) => handleQuickFilmStatus(detailPo.id, next)}
-                    />
-                    <p className="text-[10px] text-slate-600">
-                      Setiap klik langsung tersimpan ke Supabase dan otomatis tersinkron ke halaman
-                      Produksi / SPK, Mode HP Operator, dan Dashboard Office.
-                    </p>
                   </div>
                 )}
               </div>
@@ -4131,6 +4017,116 @@ export function PurchaseOrderView({
           </div>
         );
       })()}
+
+      {makloonReceiptPo && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-2xl max-w-md w-full p-6">
+            <div className="flex items-center justify-between mb-4">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  Konfirmasi Barang Konsumen Tiba (Makloon)
+                </h3>
+                <p className="text-[11px] text-slate-500 font-mono mt-0.5">
+                  {makloonReceiptPo.poNumber} · {makloonReceiptPo.brandName || '-'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMakloonReceiptPo(null)}
+                className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form
+              className="space-y-3.5 text-xs"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (savingMakloonReceipt) return;
+                setSavingMakloonReceipt(true);
+                try {
+                  await receiveCustomerMakloonMaterial(makloonReceiptPo.id, {
+                    itemId: makloonReceiptPo.items[0]?.itemId,
+                    itemName: makloonReceiptItemName.trim() || 'Bahan Titipan Konsumen',
+                    qty: Math.max(1, Number(makloonReceiptQty) || 1),
+                    receivedDate: makloonReceiptDate || getTodayISO(),
+                    notes: makloonReceiptNotes,
+                  });
+                  setMakloonReceiptPo(null);
+                } finally {
+                  setSavingMakloonReceipt(false);
+                }
+              }}
+            >
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Nama Barang Titipan Konsumen
+                </label>
+                <input
+                  required
+                  value={makloonReceiptItemName}
+                  onChange={(e) => setMakloonReceiptItemName(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-200 rounded-lg"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Qty Diterima</label>
+                  <input
+                    type="number"
+                    min={1}
+                    required
+                    value={makloonReceiptQty}
+                    onChange={(e) => setMakloonReceiptQty(Number(e.target.value) || 1)}
+                    className="w-full px-3 py-2 border border-slate-200 rounded-lg font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Tanggal Tiba</label>
+                  <input
+                    type="date"
+                    required
+                    value={makloonReceiptDate}
+                    onChange={(e) => setMakloonReceiptDate(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-200 rounded-lg font-mono"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Catatan Penerimaan (Opsional)
+                </label>
+                <input
+                  value={makloonReceiptNotes}
+                  onChange={(e) => setMakloonReceiptNotes(e.target.value)}
+                  placeholder="No. surat jalan konsumen atau kondisi barang"
+                  className="w-full px-3 py-2 border border-slate-200 rounded-lg"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setMakloonReceiptPo(null)}
+                  className="px-4 py-2 rounded-lg border border-slate-200 text-slate-700 font-semibold cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingMakloonReceipt}
+                  className="px-4 py-2 rounded-lg bg-teal-600 text-white font-semibold hover:bg-teal-700 cursor-pointer disabled:opacity-50"
+                >
+                  {savingMakloonReceipt ? 'Menyimpan...' : 'Konfirmasi Barang Tiba'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

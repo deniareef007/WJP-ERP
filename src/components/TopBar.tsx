@@ -31,7 +31,11 @@ const HEADER_META: Record<ModuleKey, { title: string; subtitle: string }> = {
   },
   production_spk: {
     title: 'Produksi — SPK',
-    subtitle: 'Pantau kesiapan Bahan Baku & Film/Afduk, cetak SPK, dan jalankan antrean produksi real-time',
+    subtitle: 'Antrean SPK produksi, pencatatan hasil cetak operator, dan kontrol QC',
+  },
+  production_recap: {
+    title: 'Produksi — Rekap Produksi',
+    subtitle: 'Rekap hasil cetak per operator & jenis cetak untuk dasar perhitungan upah',
   },
   delivery: {
     title: 'Delivery Order (DO)',

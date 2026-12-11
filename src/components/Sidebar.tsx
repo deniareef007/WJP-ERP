@@ -49,6 +49,7 @@ export function Sidebar({ activeModule, onSelectModule }: SidebarProps) {
       'purchasing',
       'inventory',
       'production_spk',
+      'production_recap',
       'delivery',
       'finance_ar',
       'finance_cash',
@@ -62,7 +63,7 @@ export function Sidebar({ activeModule, onSelectModule }: SidebarProps) {
       'master_employees',
     ] as ModuleKey[]
   ).some(canAccess);
-  const canProd = canAccess('production_spk');
+  const canProd = canAccess('production_spk') || canAccess('production_recap');
   const canFinance = canAccess('finance_ar') || canAccess('finance_cash');
 
   const pendingProductApprovalCount = masterItemEditRequests.filter(
@@ -72,7 +73,9 @@ export function Sidebar({ activeModule, onSelectModule }: SidebarProps) {
 
   const [opsOpen, setOpsOpen] = useState(true);
   const [masterOpen, setMasterOpen] = useState(true);
-  const [prodSubOpen, setProdSubOpen] = useState(activeModule === 'production_spk');
+  const [prodSubOpen, setProdSubOpen] = useState(
+    activeModule === 'production_spk' || activeModule === 'production_recap'
+  );
   const [arSubOpen, setArSubOpen] = useState(activeModule.startsWith('finance_'));
 
   const go = (mod: ModuleKey) => {
@@ -233,11 +236,13 @@ export function Sidebar({ activeModule, onSelectModule }: SidebarProps) {
                       type="button"
                       onClick={() => {
                         setProdSubOpen((v) => !v);
-                        if (activeModule !== 'production_spk') {
-                          go('production_spk');
+                        if (activeModule !== 'production_spk' && activeModule !== 'production_recap') {
+                          go(canAccess('production_spk') ? 'production_spk' : 'production_recap');
                         }
                       }}
-                      className={navItemClass(activeModule === 'production_spk')}
+                      className={navItemClass(
+                        activeModule === 'production_spk' || activeModule === 'production_recap'
+                      )}
                     >
                       <span className="flex items-center gap-2.5 truncate">
                         <Factory className="w-4 h-4 shrink-0" />
@@ -251,13 +256,24 @@ export function Sidebar({ activeModule, onSelectModule }: SidebarProps) {
                     </button>
                     {prodSubOpen && (
                       <div className="space-y-0.5 py-0.5">
-                        <button
-                          type="button"
-                          onClick={() => go('production_spk')}
-                          className={subItemClass(activeModule === 'production_spk')}
-                        >
-                          SPK
-                        </button>
+                        {canAccess('production_spk') && (
+                          <button
+                            type="button"
+                            onClick={() => go('production_spk')}
+                            className={subItemClass(activeModule === 'production_spk')}
+                          >
+                            SPK
+                          </button>
+                        )}
+                        {canAccess('production_recap') && (
+                          <button
+                            type="button"
+                            onClick={() => go('production_recap')}
+                            className={subItemClass(activeModule === 'production_recap')}
+                          >
+                            Rekap Produksi
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>

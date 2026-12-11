@@ -16,6 +16,7 @@ export const ALL_SUPABASE_COLLECTIONS = [
   'deliveryOrders',
   'inventoryMovements',
   'productionOrders',
+  'productionLogs',
   'financeTransactions',
   'masterBoms',
   'masterMachines',
@@ -302,6 +303,74 @@ export function isSupabasePermissionError(error: unknown): boolean {
   );
 }
 
+export function isTransientNetworkError(error: unknown): boolean {
+  if (!error) return false;
+  const obj = error as { name?: string; message?: string; details?: string };
+  const msg = `${obj.name || ''} ${obj.message || ''} ${obj.details || ''} ${
+    error instanceof Error ? error.message : String(error)
+  }`.toLowerCase();
+  return (
+    msg.includes('failed to fetch') ||
+    msg.includes('networkerror') ||
+    msg.includes('network request failed') ||
+    msg.includes('load failed') ||
+    msg.includes('err_network') ||
+    msg.includes('timeout') ||
+    msg.includes('econnreset') ||
+    msg.includes('abort')
+  );
+}
+
+const LOCAL_CACHE_PREFIX = 'winata_erp_col_cache_v1_';
+
+function readLocalCollectionFallback(colName: ErpCollectionName): Record<string, unknown>[] | null {
+  if (typeof window === 'undefined' || !window.localStorage) return null;
+  try {
+    const raw = window.localStorage.getItem(`${LOCAL_CACHE_PREFIX}${colName}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as unknown;
+    return normalizeCollectionArray(colName, parsed);
+  } catch {
+    return null;
+  }
+}
+
+function writeLocalCollectionFallback(
+  colName: ErpCollectionName,
+  serializedOrDocs: Record<string, unknown>[]
+): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    const json = JSON.stringify(serializedOrDocs);
+    if (json.length > 900_000) return;
+    window.localStorage.setItem(`${LOCAL_CACHE_PREFIX}${colName}`, json);
+  } catch {
+    // Abaikan jika quota localStorage penuh
+  }
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+async function withNetworkRetry<T>(task: () => Promise<T>, maxAttempts = 3): Promise<T> {
+  let lastErr: unknown;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await task();
+    } catch (err) {
+      lastErr = err;
+      if (!isTransientNetworkError(err) || attempt === maxAttempts) {
+        throw err;
+      }
+      await sleep(attempt === 1 ? 350 : 900);
+    }
+  }
+  throw lastErr;
+}
+
 // ============================================================================
 // In-Memory Cache, Write Queue, Batched Initial Load & Realtime Sync
 // ============================================================================
@@ -360,28 +429,56 @@ function enqueueCollectionWrite<T>(
   return next;
 }
 
+let retryTimer: ReturnType<typeof setTimeout> | null = null;
+let onlineBound = false;
+
+function scheduleBackgroundReconnect() {
+  if (typeof window === 'undefined') return;
+  if (!onlineBound) {
+    onlineBound = true;
+    window.addEventListener('online', () => {
+      if (getActiveListenerCount() > 0) {
+        void refreshAllCollections().catch(() => undefined);
+      }
+    });
+  }
+  if (retryTimer) return;
+  retryTimer = setTimeout(() => {
+    retryTimer = null;
+    if (getActiveListenerCount() > 0) {
+      void refreshAllCollections().catch(() => undefined);
+    }
+  }, 5000);
+}
+
 async function fetchCollectionFromRemote(
   colName: ErpCollectionName
 ): Promise<Record<string, unknown>[]> {
-  const { data, error } = await supabase
-    .from(ERP_COLLECTIONS_TABLE)
-    .select('data')
-    .eq('collection_name', colName)
-    .maybeSingle();
+  return withNetworkRetry(async () => {
+    const { data, error } = await supabase
+      .from(ERP_COLLECTIONS_TABLE)
+      .select('data')
+      .eq('collection_name', colName)
+      .maybeSingle();
 
-  if (error) {
-    if (isSupabaseMissingTableError(error)) {
-      setTableMissingFlag(true);
-      collectionCache.set(colName, []);
-      return [];
+    if (error) {
+      if (isSupabaseMissingTableError(error)) {
+        setTableMissingFlag(true);
+        collectionCache.set(colName, []);
+        return [];
+      }
+      throw new Error(error.message || `Gagal membaca koleksi ${colName} dari Supabase.`);
     }
-    throw new Error(error.message || `Gagal membaca koleksi ${colName} dari Supabase.`);
-  }
 
-  setTableMissingFlag(false);
-  const docs = normalizeCollectionArray(colName, data?.data);
-  collectionCache.set(colName, docs);
-  return docs;
+    setTableMissingFlag(false);
+    const docs = normalizeCollectionArray(colName, data?.data);
+    collectionCache.set(colName, docs);
+    writeLocalCollectionFallback(
+      colName,
+      docs.map((d) => serializeValue(d) as Record<string, unknown>)
+    );
+    return docs;
+  }, 3);
 }
 
 async function fetchAllCollectionsBatched(force = false): Promise<void> {
@@ -394,36 +491,100 @@ async function fetchAllCollectionsBatched(force = false): Promise<void> {
   }
 
   bulkLoadPromise = (async () => {
-    const { data, error } = await supabase
-      .from(ERP_COLLECTIONS_TABLE)
-      .select('collection_name, data');
-
-    if (error) {
-      if (isSupabaseMissingTableError(error)) {
-        setTableMissingFlag(true);
-        for (const col of ALL_SUPABASE_COLLECTIONS) {
-          if (!collectionCache.has(col)) collectionCache.set(col, []);
+    try {
+      const { data, error } = await withNetworkRetry(async () => {
+        const res = await supabase
+          .from(ERP_COLLECTIONS_TABLE)
+          .select('collection_name, data');
+        if (res.error && isTransientNetworkError(res.error)) {
+          throw new Error(res.error.message || 'TypeError: Failed to fetch');
         }
+        return res;
+      }, 2);
+
+      if (error) {
+        if (isSupabaseMissingTableError(error)) {
+          setTableMissingFlag(true);
+          for (const col of ALL_SUPABASE_COLLECTIONS) {
+            if (!collectionCache.has(col)) collectionCache.set(col, []);
+          }
+          return;
+        }
+        throw new Error(error.message || 'Gagal memuat data dari Supabase.');
+      }
+
+      setTableMissingFlag(false);
+      const seen = new Set<ErpCollectionName>();
+      for (const row of data ?? []) {
+        const name = String(row.collection_name || '');
+        if (!isAllowedCollection(name)) continue;
+        seen.add(name);
+        const docs = normalizeCollectionArray(name, row.data);
+        collectionCache.set(name, docs);
+        writeLocalCollectionFallback(
+          name,
+          docs.map((d) => serializeValue(d) as Record<string, unknown>)
+        );
+      }
+      for (const col of ALL_SUPABASE_COLLECTIONS) {
+        if (!seen.has(col)) {
+          collectionCache.set(col, []);
+        }
+      }
+      lastBulkLoadAt = Date.now();
+    } catch (batchErr) {
+      if (!isTransientNetworkError(batchErr)) {
+        throw batchErr;
+      }
+      // Fallback: jika 1 query gabungan terlalu besar / terputus, tarik per koleksi secara bertahap
+      let anySuccess = false;
+      let lastColErr: unknown = batchErr;
+      const chunkSize = 4;
+      for (let i = 0; i < ALL_SUPABASE_COLLECTIONS.length; i += chunkSize) {
+        const chunk = ALL_SUPABASE_COLLECTIONS.slice(i, i + chunkSize);
+        const results = await Promise.allSettled(
+          chunk.map((col) => fetchCollectionFromRemote(col))
+        );
+        results.forEach((r, idx) => {
+          const colName = chunk[idx];
+          if (r.status === 'fulfilled') {
+            anySuccess = true;
+          } else {
+            lastColErr = r.reason;
+            if (!collectionCache.has(colName)) {
+              const local = readLocalCollectionFallback(colName);
+              if (local) {
+                collectionCache.set(colName, local);
+              }
+            }
+          }
+        });
+      }
+
+      if (anySuccess) {
+        lastBulkLoadAt = Date.now();
         return;
       }
-      throw new Error(error.message || 'Gagal memuat data dari Supabase.');
-    }
 
-    setTableMissingFlag(false);
-    const seen = new Set<ErpCollectionName>();
-    for (const row of data ?? []) {
-      const name = String(row.collection_name || '');
-      if (!isAllowedCollection(name)) continue;
-      seen.add(name);
-      const docs = normalizeCollectionArray(name, row.data);
-      collectionCache.set(name, docs);
-    }
-    for (const col of ALL_SUPABASE_COLLECTIONS) {
-      if (!seen.has(col)) {
-        collectionCache.set(col, []);
+      // Jika benar-benar offline / jaringan terputus sementara, pulihkan dari cache lokal bila ada & jadwalkan reconnect
+      let restoredAnyCache = false;
+      for (const col of ALL_SUPABASE_COLLECTIONS) {
+        if (collectionCache.has(col)) {
+          restoredAnyCache = true;
+        } else {
+          const local = readLocalCollectionFallback(col);
+          if (local) {
+            collectionCache.set(col, local);
+            restoredAnyCache = true;
+          }
+        }
       }
+      scheduleBackgroundReconnect();
+      if (restoredAnyCache) {
+        return;
+      }
+      throw lastColErr instanceof Error ? lastColErr : new Error(String(lastColErr));
     }
-    lastBulkLoadAt = Date.now();
   })().finally(() => {
     bulkLoadPromise = null;
   });
@@ -436,16 +597,22 @@ async function persistCollectionToRemote(
   docs: Record<string, unknown>[]
 ): Promise<void> {
   const serializedDocs = docs.map((d) => serializeValue(d) as Record<string, unknown>);
-  const { error } = await supabase
-    .from(ERP_COLLECTIONS_TABLE)
-    .upsert(
-      {
-        collection_name: colName,
-        data: serializedDocs,
-        updated_at: new Date().toISOString(),
-      },
-      { onConflict: 'collection_name' }
-    );
+  const { error } = await withNetworkRetry(async () => {
+    const res = await supabase
+      .from(ERP_COLLECTIONS_TABLE)
+      .upsert(
+        {
+          collection_name: colName,
+          data: serializedDocs,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'collection_name' }
+      );
+    if (res.error && isTransientNetworkError(res.error)) {
+      throw new Error(res.error.message || 'TypeError: Failed to fetch');
+    }
+    return res;
+  }, 3);
 
   if (error) {
     if (isSupabaseMissingTableError(error)) {
@@ -465,6 +632,7 @@ async function persistCollectionToRemote(
   setTableMissingFlag(false);
   const revived = normalizeCollectionArray(colName, serializedDocs);
   collectionCache.set(colName, revived);
+  writeLocalCollectionFallback(colName, serializedDocs);
   notifyCollectionListeners(colName);
 }
 
@@ -916,18 +1084,26 @@ export function onSnapshot(
 
   ensureRealtimeConnected();
 
-  // Muat seluruh koleksi dalam 1 query batch agar super cepat
+  if (collectionCache.has(colName)) {
+    emit();
+  }
+
+  // Muat seluruh koleksi dalam 1 query batch (dengan retry & fallback per-koleksi)
   void fetchAllCollectionsBatched(false)
     .then(() => {
       emit();
     })
     .catch((err) => {
       if (!active) return;
+      if (collectionCache.has(colName)) {
+        emit();
+        return;
+      }
       const wrapped = err instanceof Error ? err : new Error(String(err));
       if (onError) {
         onError(wrapped);
       } else {
-        console.error(`onSnapshot error (${colName}):`, wrapped);
+        console.warn(`onSnapshot warning (${colName}):`, wrapped.message);
       }
     });
 

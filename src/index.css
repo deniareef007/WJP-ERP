@@ -1,15 +1,23 @@
 @import "tailwindcss";
 
 @theme {
-  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-sans: "Roboto", Arial, Helvetica, ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Roboto", Arial, Helvetica, ui-sans-serif, system-ui, sans-serif;
   --font-penawaran: "Roboto", Arial, Helvetica, ui-sans-serif, system-ui, sans-serif;
 }
 
 @layer base {
   html,
-  body {
+  body,
+  input,
+  select,
+  textarea,
+  button {
     font-family: var(--font-sans);
+  }
+
+  html,
+  body {
     background-color: #f8fafc;
     color: #0f172a;
   }
@@ -17,6 +25,11 @@
   .tabular-nums {
     font-variant-numeric: tabular-nums;
   }
+}
+
+.font-mono {
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
 }
 
 .font-penawaran,

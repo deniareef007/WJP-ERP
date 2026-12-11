@@ -20,6 +20,7 @@ export type AutoPoStatusCode =
   | 'close'
   | 'partial_titip_gudang'
   | 'menunggu_pelunasan'
+  | 'shipped_ready'
   | 'in_production'
   | 'open_produksi';
 
@@ -29,6 +30,7 @@ export interface AutoPoStatusResult {
   subLabel?: string;
   badgeClass: string;
   mappedPoStatus: PoStatus;
+  processDays: number;
   isPaidInFull: boolean;
   effectivePaidAmount: number;
   remainingPaymentAmount: number;
@@ -45,6 +47,32 @@ export interface AutoPoStatusResult {
   isMakloonMasuk: boolean;
   requiresPurchasing: boolean;
   customerMaterialReceived: boolean;
+}
+
+function parseDateOnly(value: unknown): Date | null {
+  if (!value) return null;
+  if (value instanceof Date && !Number.isNaN(value.getTime())) {
+    return new Date(value.getFullYear(), value.getMonth(), value.getDate());
+  }
+  if (
+    typeof value === 'object' &&
+    value !== null &&
+    'toDate' in value &&
+    typeof (value as { toDate: () => Date }).toDate === 'function'
+  ) {
+    const d = (value as { toDate: () => Date }).toDate();
+    if (!Number.isNaN(d.getTime())) {
+      return new Date(d.getFullYear(), d.getMonth(), d.getDate());
+    }
+  }
+  const str = String(value).trim();
+  const m = str.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (m) {
+    return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  }
+  const parsed = new Date(str);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return new Date(parsed.getFullYear(), parsed.getMonth(), parsed.getDate());
 }
 
 export function computeAutoPoStatus(
@@ -115,7 +143,8 @@ export function computeAutoPoStatus(
 
   const isPaidInFull =
     totalAmount > 0
-      ? (dpAmount >= totalAmount && !hasPendingAr) ||
+      ? totalAmount - dpAmount <= 0 ||
+        (dpAmount >= totalAmount && !hasPendingAr) ||
         (po.paymentStatus === 'Lunas' && !hasPendingAr) ||
         (effectivePaidAmount >= totalAmount && !hasPendingAr)
       : po.paymentStatus === 'Lunas';
@@ -136,13 +165,22 @@ export function computeAutoPoStatus(
   const allLinkedReceived =
     linkedJobPurchases.length > 0 &&
     linkedJobPurchases.every((pur) => pur.status === 'received');
+  const customerMaterialReady =
+    customerMaterialReceived || po.materialProcurementStatus === 'ready';
   const procurementReady = isMakloonMasuk
-    ? customerMaterialReceived
+    ? linkedJobPurchases.length > 0
+      ? customerMaterialReady && allLinkedReceived
+      : customerMaterialReady
     : linkedJobPurchases.length > 0
     ? allLinkedReceived
     : po.materialProcurementStatus === 'ready';
+  const hasMakloonVendorPurchase = linkedJobPurchases.some(
+    (pur) =>
+      pur.purchaseType === 'makloon_jasa_subkon' ||
+      pur.purchaseType === 'makloon_terima_jadi'
+  );
 
-  // 2 Tahap Produksi: (1) Film Ready & (2) Selesai Cetak
+  // Tahap Produksi
   const linkedSpks = productionOrders.filter((o) => o.poId === po.id);
   const filmReady =
     po.filmAfdukStatus === 'film_ready' ||
@@ -156,7 +194,29 @@ export function computeAutoPoStatus(
     printCompleted ||
     linkedSpks.some((o) => o.status === 'in_progress' || o.status === 'qc' || o.status === 'completed');
 
+  // Hitung lama hari proses PO/SO
+  const now = new Date();
+  const todayDate = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const startDate =
+    parseDateOnly(po.poDate) ||
+    parseDateOnly(po.convertedToSoAt) ||
+    parseDateOnly(po.createdAt) ||
+    todayDate;
+
+  const isDone = isPaidInFull && hasShipped && isFullyShipped;
+  let endDate = todayDate;
+  if (isDone && shippedOrDelivered.length > 0) {
+    const deliveryDates = shippedOrDelivered
+      .map((d) => parseDateOnly(d.deliveredAt) || parseDateOnly(d.shipDate) || parseDateOnly(d.updatedAt))
+      .filter((d): d is Date => Boolean(d));
+    if (deliveryDates.length > 0) {
+      endDate = new Date(Math.max(...deliveryDates.map((d) => d.getTime())));
+    }
+  }
+  const processDays = Math.max(0, Math.floor((endDate.getTime() - startDate.getTime()) / 86400000));
+
   const base = {
+    processDays,
     isPaidInFull,
     effectivePaidAmount,
     remainingPaymentAmount,
@@ -175,15 +235,12 @@ export function computeAutoPoStatus(
     customerMaterialReceived,
   };
 
-  // Kondisi Completed:
-  // 1) DP 100% langsung Completed setelah kirim
-  // 2) DP < 100% menjadi Completed saat sisa tagihan dibayar lunas setelah kirim
-  if (isPaidInFull && hasShipped && isFullyShipped) {
+  // 5. Done: barang terkirim penuh & SO - DP = 0 atau AR sudah dibayar lunas
+  if (isDone) {
     return {
       ...base,
       code: 'close',
-      label: 'Completed',
-      subLabel: dpAmount >= totalAmount && totalAmount > 0 ? 'DP 100% · Terkirim' : 'Lunas & Terkirim',
+      label: 'Done',
       badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-300',
       mappedPoStatus: 'completed',
       remainingQty: 0,
@@ -198,47 +255,56 @@ export function computeAutoPoStatus(
       ...base,
       code: 'partial_titip_gudang',
       label: 'Shipped · Titip Gudang',
-      subLabel: 'Lunas (Sebagian Terkirim)',
       badgeClass: 'bg-purple-50 text-purple-700 border-purple-300',
       mappedPoStatus: 'shipped',
     };
   }
 
-  // Kondisi Shipped: sudah kirim namun DP < 100% (menunggu pelunasan sisa tagihan) atau pengiriman parsial
-  if (hasShipped || (po.status === 'shipped' && !isPaidInFull)) {
+  // 4. Menunggu Pelunasan: setelah barang dikirim jika SO - DP > 0
+  if (hasShipped && !isPaidInFull) {
     return {
       ...base,
       code: 'menunggu_pelunasan',
-      label: 'Shipped',
-      subLabel: !isPaidInFull ? 'Menunggu Pelunasan Sisa Tagihan' : 'Dikirim Sebagian',
+      label: 'Menunggu Pelunasan',
       badgeClass: 'bg-amber-50 text-amber-800 border-amber-300',
       mappedPoStatus: 'shipped',
     };
   }
 
-  // Kondisi In Production: otomatis aktif saat Film Ready selesai dibuat (atau cetak dimulai/selesai)
-  if (hasProductionActivity || po.status === 'in_production') {
+  // 3. Shipped: setelah selesai produksi (atau pengiriman parsial lunas)
+  if (printCompleted || hasShipped) {
+    return {
+      ...base,
+      code: 'shipped_ready',
+      label: 'Shipped',
+      badgeClass: 'bg-indigo-50 text-indigo-700 border-indigo-300',
+      mappedPoStatus: 'shipped',
+    };
+  }
+
+  // 2. In Production: bahan baku tiba, pesanan makloon vendor dibuat purchasing, atau barang makloon konsumen tiba
+  const inProductionTriggered =
+    procurementReady ||
+    hasMakloonVendorPurchase ||
+    (isMakloonMasuk && customerMaterialReady) ||
+    hasProductionActivity ||
+    po.status === 'in_production';
+
+  if (inProductionTriggered) {
     return {
       ...base,
       code: 'in_production',
       label: 'In Production',
-      subLabel: printCompleted
-        ? 'Tahap 2: Selesai Cetak'
-        : filmReady
-        ? 'Tahap 1: Film Ready'
-        : 'Sedang Produksi',
       badgeClass: 'bg-blue-50 text-blue-700 border-blue-300',
       mappedPoStatus: 'in_production',
     };
   }
 
-  // Awal masuk Sales Order sebelum Film Ready
+  // 1. Waiting Material: sebelum bahan baku / barang konsumen tiba
   return {
     ...base,
     code: 'open_produksi',
-    label: 'Menunggu Film',
-    subLabel:
-      po.filmAfdukStatus === 'processing_film' ? 'Proses Film / Screen' : 'Menunggu Film Ready',
+    label: 'Waiting Material',
     badgeClass: 'bg-slate-100 text-slate-700 border-slate-300',
     mappedPoStatus: 'confirmed',
   };

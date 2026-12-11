@@ -17,6 +17,7 @@ export type ModuleKey =
   | 'purchasing'
   | 'inventory'
   | 'production_spk'
+  | 'production_recap'
   | 'delivery'
   | 'mobile_mode'
   | 'finance_ar'
@@ -414,6 +415,29 @@ export interface ProductionOrder {
   filmAfdukStatus?: FilmAfdukStatus;
   filmAfdukUpdatedAt?: string;
   filmAfdukUpdatedBy?: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export type ProductionQcOutcome = 'proses' | 'lulus' | 'gagal_qc';
+
+export interface ProductionLog {
+  id: string;
+  ownerId: string;
+  spkId: string;
+  spkNumber: string;
+  poId?: string;
+  poNumber?: string;
+  brandName?: string;
+  productId?: string;
+  productName: string;
+  printType: string;
+  operatorId: string;
+  operatorName: string;
+  qtyProduced: number;
+  workDate: string;
+  qcOutcome: ProductionQcOutcome;
+  notes?: string;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }

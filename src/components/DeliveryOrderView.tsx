@@ -229,15 +229,17 @@ export function DeliveryOrderView({ createSignal }: DeliveryOrderViewProps) {
       ) : (
         <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
+            <table className="w-full min-w-max text-left text-[11px] border-collapse">
               <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
                 <tr>
-                  <th className="px-4 py-3 font-semibold">No. DO &amp; Ref SO / PO</th>
-                  <th className="px-4 py-3 font-semibold">Konsumen (Live Master)</th>
-                  <th className="px-4 py-3 font-semibold">Produk &amp; Qty</th>
-                  <th className="px-4 py-3 font-semibold">Supir &amp; Armada</th>
-                  <th className="px-4 py-3 font-semibold">Status</th>
-                  <th className="px-4 py-3 font-semibold text-right">Aksi</th>
+                  <th className="px-3 py-2.5 font-semibold whitespace-nowrap">No. DO</th>
+                  <th className="px-3 py-2.5 font-semibold whitespace-nowrap">Tanggal Kirim</th>
+                  <th className="px-3 py-2.5 font-semibold whitespace-nowrap">No. SO / PO</th>
+                  <th className="px-3 py-2.5 font-semibold whitespace-nowrap">Konsumen</th>
+                  <th className="px-3 py-2.5 font-semibold whitespace-nowrap">Produk &amp; Qty</th>
+                  <th className="px-3 py-2.5 font-semibold whitespace-nowrap">Supir &amp; Armada</th>
+                  <th className="px-3 py-2.5 font-semibold whitespace-nowrap">Status</th>
+                  <th className="px-3 py-2.5 font-semibold text-right whitespace-nowrap">Aksi</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -247,18 +249,21 @@ export function DeliveryOrderView({ createSignal }: DeliveryOrderViewProps) {
                   const po = d.poId ? posById[d.poId] : null;
                   return (
                     <tr key={d.id} className="hover:bg-slate-50/80">
-                      <td className="px-4 py-3 whitespace-nowrap">
-                        <div className="font-mono font-bold text-slate-900">{d.doNumber}</div>
-                        <div className="text-slate-500">
-                          {formatDateID(d.shipDate)} {po ? `· ${po.poNumber}` : ''}
-                        </div>
+                      <td className="px-3 py-2.5 whitespace-nowrap font-mono font-bold text-slate-900">
+                        {d.doNumber}
                       </td>
-                      <td className="px-4 py-3">
+                      <td className="px-3 py-2.5 whitespace-nowrap font-mono text-slate-600">
+                        {formatDateID(d.shipDate)}
+                      </td>
+                      <td className="px-3 py-2.5 whitespace-nowrap font-mono font-semibold text-slate-700">
+                        {po ? po.poNumber : '-'}
+                      </td>
+                      <td className="px-3 py-2.5 whitespace-nowrap">
                         <div className="font-semibold text-slate-900">
                           {cust ? cust.name : d.customerId}
                         </div>
                         {d.notes && (
-                          <div className="text-[11px] text-slate-500 truncate max-w-[240px]">
+                          <div className="text-[10px] text-slate-500 whitespace-nowrap">
                             {d.notes}
                           </div>
                         )}

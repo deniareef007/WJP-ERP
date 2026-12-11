@@ -11,6 +11,7 @@ import { PurchaseOrderView } from './components/PurchaseOrderView';
 import { PurchasingView } from './components/PurchasingView';
 import { InventoryView } from './components/InventoryView';
 import { ProductionView } from './components/ProductionView';
+import { ProductionRecapView } from './components/ProductionRecapView';
 import { DeliveryOrderView } from './components/DeliveryOrderView';
 import { FinanceView } from './components/FinanceView';
 import { MasterDataView } from './components/MasterDataView';
@@ -187,6 +188,9 @@ function ErpShell() {
             )}
             {activeModule === 'production_spk' && (
               <ProductionView subView="spk" createSignal={0} />
+            )}
+            {activeModule === 'production_recap' && (
+              <ProductionRecapView />
             )}
             {activeModule === 'delivery' && (
               <DeliveryOrderView createSignal={0} />

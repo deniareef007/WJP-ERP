@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   CheckCircle,
   CheckCircle2,
   Clock,
@@ -12,12 +13,14 @@ import {
   PackageCheck,
   Palette,
   Play,
+  Plus,
   Printer,
   RotateCcw,
   Search,
   ShieldCheck,
   Trash2,
   Upload,
+  Users,
   X,
 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
@@ -100,7 +103,9 @@ export function ProductionView({ subView }: ProductionViewProps) {
     deliveryOrders,
     transactions,
     machines,
+    employees,
     orders,
+    productionLogs,
     itemsById,
     partnersById,
     posById,
@@ -114,6 +119,8 @@ export function ProductionView({ subView }: ProductionViewProps) {
     createProductionOrder,
     updateProductionProgress,
     completeProductionOrder,
+    recordOperatorProductionOutput,
+    failProductionQc,
     pushToast,
     selectedMonth,
     selectedYear,
@@ -134,6 +141,15 @@ export function ProductionView({ subView }: ProductionViewProps) {
     imageKind?: PoDesignImage['imageKind'];
   } | null>(null);
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
+  const [operatorDraftBySpk, setOperatorDraftBySpk] = useState<Record<string, string>>({});
+  const [qtyDraftBySpk, setQtyDraftBySpk] = useState<Record<string, string>>({});
+  const [confirmFailQcId, setConfirmFailQcId] = useState<string | null>(null);
+
+  const productionOperators = useMemo(() => {
+    const active = employees.filter((e) => e.status === 'active');
+    const prodOnly = active.filter((e) => e.department === 'Produksi');
+    return prodOnly.length > 0 ? prodOnly : active;
+  }, [employees]);
 
   // Modal Create & Cetak SPK dari SO yang sudah siap
   const [spkModalPo, setSpkModalPo] = useState<CustomerPo | null>(null);
@@ -266,48 +282,6 @@ export function ProductionView({ subView }: ProductionViewProps) {
     return { total, waitingMockup, waitingAcc, filmReady };
   }, [enrichedSalesOrders]);
 
-  // Filtered SO readiness queue for SPK Gatekeeper
-  const filteredSpkGateSos = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return enrichedSalesOrders.filter((entry) => {
-      const { po, inferredPrintType, linkedSpks } = entry;
-      const matchPeriod = matchesPeriod(po.dueDate || po.poDate || po.createdAt, selectedMonth, selectedYear);
-      if (!matchPeriod) return false;
-
-      const effectivePrintType = linkedSpks[0]?.printType || inferredPrintType;
-      if (printTypeFilter !== 'ALL' && effectivePrintType !== printTypeFilter && inferredPrintType !== printTypeFilter) {
-        return false;
-      }
-
-      if (!q) return true;
-      const cust = partnersById[po.customerId];
-      const itemNames = po.items
-        .map((row) =>
-          row.itemId ? itemsById[row.itemId]?.name || '' : row.customItemName || ''
-        )
-        .join(' ')
-        .toLowerCase();
-      const spkNums = linkedSpks.map((s) => s.spkNumber).join(' ').toLowerCase();
-
-      return (
-        po.poNumber.toLowerCase().includes(q) ||
-        po.brandName.toLowerCase().includes(q) ||
-        (cust?.name || '').toLowerCase().includes(q) ||
-        itemNames.includes(q) ||
-        spkNums.includes(q) ||
-        effectivePrintType.toLowerCase().includes(q)
-      );
-    });
-  }, [
-    enrichedSalesOrders,
-    search,
-    printTypeFilter,
-    selectedMonth,
-    selectedYear,
-    partnersById,
-    itemsById,
-  ]);
-
   // Filtered ProductionOrder queue for 1-click Operator SPK Cards
   const filteredOrders = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -322,7 +296,6 @@ export function ProductionView({ subView }: ProductionViewProps) {
       const matchQ =
         !q ||
         o.spkNumber.toLowerCase().includes(q) ||
-        (o.poNumber || '').toLowerCase().includes(q) ||
         (product?.name || o.productName || '').toLowerCase().includes(q) ||
         displayPrintType.toLowerCase().includes(q);
       return matchPeriod && matchStatus && matchPrintType && matchQ;
@@ -983,7 +956,7 @@ export function ProductionView({ subView }: ProductionViewProps) {
       )}
 
       {/* ===================================================================== */}
-      {/* SUB-MENU 2: SPK — GERBANG KESIAPAN & ANTREAN 1-KLIK OPERATOR          */}
+      {/* SUB-MENU 2: SPK — ANTREAN SPK PRODUKSI                                */}
       {/* ===================================================================== */}
       {subView === 'spk' && (
         <>
@@ -995,7 +968,7 @@ export function ProductionView({ subView }: ProductionViewProps) {
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Cari No. SPK, No. SO, produk, brand, atau jenis cetak..."
+                placeholder="Cari No. SPK, produk, atau jenis cetak..."
                 className="w-full pl-10 pr-4 py-2 bg-white border border-slate-200 rounded-full text-xs"
               />
             </div>
@@ -1023,264 +996,27 @@ export function ProductionView({ subView }: ProductionViewProps) {
                 <option value="qc">Quality Control</option>
                 <option value="completed">Selesai</option>
               </select>
+              {activeSalesOrders.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => openSpkModalForPo(activeSalesOrders[0])}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Buat SPK
+                </button>
+              )}
             </div>
           </div>
 
-          {/* Section 1: Kontrol Film/Afduk & Cetak SPK per SO */}
-          <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div>
-                <h2 className="text-sm font-bold text-slate-900">
-                  Kesiapan Cetak SPK &amp; Kontrol Film / Afduk
-                </h2>
-              </div>
-              <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold">
-                <span className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 font-mono tabular-nums">
-                  {filteredSpkGateSos.filter((s) => s.filmStatus === 'film_ready').length} Film Siap
-                </span>
-                <span className="px-2.5 py-1 rounded-lg bg-blue-50 text-blue-700 border border-blue-200 font-mono tabular-nums">
-                  {filteredSpkGateSos.filter((s) => s.filmStatus === 'processing_film').length}{' '}
-                  Proses Film
-                </span>
-                <span className="px-2.5 py-1 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 font-mono tabular-nums">
-                  {filteredSpkGateSos.filter((s) => s.filmStatus === 'waiting_film').length} Menunggu
-                  Film
-                </span>
-              </div>
-            </div>
-
-            {filteredSpkGateSos.length === 0 ? (
-              <div className="p-8 text-center text-xs text-slate-500">
-                Belum ada Sales Order aktif untuk dicetak SPK-nya sesuai filter.
-              </div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
-                    <tr>
-                      <th className="px-4 py-3 font-semibold">Mockup &amp; Nomor SO</th>
-                      <th className="px-4 py-3 font-semibold">Produk &amp; Spesifikasi Desain</th>
-                      <th className="px-4 py-3 font-semibold">Status Bahan Baku</th>
-                      <th className="px-4 py-3 font-semibold min-w-[270px]">
-                        Status Film / Afduk (1-Klik)
-                      </th>
-                      <th className="px-4 py-3 font-semibold">SPK Terbit</th>
-                      <th className="px-4 py-3 font-semibold text-right">Aksi Cetak SPK</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {filteredSpkGateSos.map(
-                      ({
-                        po,
-                        primaryMockup,
-                        designSpecs,
-                        repeatPlain,
-                        filmStatus,
-                        inferredPrintType,
-                        isMaterialReady,
-                        canPrintSpk,
-                        linkedSpks,
-                      }) => {
-                        const cust = partnersById[po.customerId];
-                        const totalQty = po.items.reduce(
-                          (sum, r) => sum + (Number(r.qty) || 0),
-                          0
-                        );
-                        const itemSummary = po.items
-                          .map((row) =>
-                            row.itemId
-                              ? itemsById[row.itemId]?.name || row.itemId
-                              : row.customItemName || 'Item Manual'
-                          )
-                          .join(', ');
-                        const soFilmKey = `gate-${po.id}`;
-
-                        return (
-                          <tr key={po.id} className="hover:bg-slate-50/70 align-top">
-                            <td className="px-4 py-3">
-                              <div className="flex items-start gap-2.5">
-                                {primaryMockup ? (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setPreviewImage({
-                                        fileName: primaryMockup.fileName,
-                                        dataUrl: primaryMockup.dataUrl,
-                                        imageKind: 'mockup_final',
-                                      })
-                                    }
-                                    className="relative w-11 h-11 rounded-lg border border-slate-200 overflow-hidden bg-white shrink-0 hover:ring-2 hover:ring-blue-500 cursor-pointer"
-                                    title={`Perbesar Mockup Final: ${primaryMockup.fileName}`}
-                                  >
-                                    <img
-                                      src={primaryMockup.dataUrl}
-                                      alt={primaryMockup.fileName}
-                                      className="w-full h-full object-cover"
-                                    />
-                                    <span className="absolute inset-x-0 bottom-0 bg-slate-900/75 text-white text-[7px] font-bold text-center">
-                                      MOCKUP
-                                    </span>
-                                  </button>
-                                ) : (
-                                  <div className="w-11 h-11 rounded-lg border border-dashed border-slate-300 bg-slate-50 flex items-center justify-center text-[8px] font-semibold text-slate-400 text-center px-0.5 shrink-0">
-                                    {repeatPlain ? 'POLOS' : 'No Img'}
-                                  </div>
-                                )}
-                                <div className="min-w-0">
-                                  <div className="font-mono font-bold text-slate-900 whitespace-nowrap">
-                                    {po.poNumber}
-                                  </div>
-                                  <div className="font-semibold text-slate-800 truncate max-w-[160px]">
-                                    {po.brandName}
-                                  </div>
-                                  <div className="text-[11px] text-slate-500 truncate max-w-[160px]">
-                                    {cust?.name || ''} · {formatDateID(po.dueDate)}
-                                  </div>
-                                </div>
-                              </div>
-                            </td>
-
-                            <td className="px-4 py-3">
-                              <div className="font-semibold text-slate-900 max-w-xs truncate">
-                                {itemSummary}
-                              </div>
-                              <div className="flex flex-wrap items-center gap-1.5 mt-1">
-                                <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-bold">
-                                  {linkedSpks[0]?.printType || inferredPrintType}
-                                </span>
-                                <span className="font-mono tabular-nums text-[11px] text-slate-600">
-                                  {formatNumber(totalQty)} Pcs
-                                </span>
-                                {repeatPlain && (
-                                  <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-700 text-[10px] font-semibold">
-                                    Repeat / Polos
-                                  </span>
-                                )}
-                              </div>
-                              {designSpecs.length > 0 && (
-                                <div className="mt-1.5 text-[10px] text-slate-600 max-w-xs line-clamp-2 leading-snug">
-                                  {designSpecs.map((s) => `${s.label}: ${s.value}`).join(' · ')}
-                                </div>
-                              )}
-                            </td>
-
-                            <td className="px-4 py-3 whitespace-nowrap">
-                              {isMaterialReady ? (
-                                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-bold">
-                                  <CheckCircle2 className="w-3.5 h-3.5" />
-                                  Barang Tiba
-                                </span>
-                              ) : (
-                                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-semibold">
-                                  <Clock className="w-3.5 h-3.5" />
-                                  Menunggu Barang
-                                </span>
-                              )}
-                            </td>
-
-                            <td className="px-4 py-3">
-                              <div className="space-y-1.5">
-                                <div className="flex items-center justify-between gap-2">
-                                  <span className="text-[10px] font-bold uppercase tracking-wide text-slate-600">
-                                    Tahap 1: Film Ready
-                                  </span>
-                                  {filmStatus === 'film_ready' && (
-                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 text-[10px] font-bold">
-                                      <CheckCircle2 className="w-3 h-3" />
-                                      In Production
-                                    </span>
-                                  )}
-                                </div>
-                                <FilmAfdukControl
-                                  size="xs"
-                                  showHeader
-                                  status={filmStatus}
-                                  busy={updatingFilmKey === soFilmKey}
-                                  updatedAt={
-                                    po.filmAfdukUpdatedAt
-                                      ? formatDateID(po.filmAfdukUpdatedAt)
-                                      : undefined
-                                  }
-                                  updatedBy={po.filmAfdukUpdatedBy}
-                                  onChange={(next) =>
-                                    handleFilmStatusChange({ poId: po.id }, next, soFilmKey)
-                                  }
-                                />
-                                {filmStatus !== 'film_ready' && (
-                                  <button
-                                    type="button"
-                                    disabled={updatingFilmKey === soFilmKey}
-                                    onClick={() =>
-                                      handleFilmStatusChange({ poId: po.id }, 'film_ready', soFilmKey)
-                                    }
-                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
-                                  >
-                                    <CheckCircle2 className="w-3.5 h-3.5" />
-                                    Selesai (Film Ready)
-                                  </button>
-                                )}
-                              </div>
-                            </td>
-
-                            <td className="px-4 py-3">
-                              {linkedSpks.length === 0 ? (
-                                <span className="text-[11px] text-slate-400">Belum ada SPK</span>
-                              ) : (
-                                <div className="space-y-1">
-                                  {linkedSpks.map((spk) => (
-                                    <div key={spk.id} className="flex items-center gap-1.5">
-                                      <span className="font-mono font-bold text-indigo-700 text-[11px]">
-                                        {spk.spkNumber}
-                                      </span>
-                                      <span
-                                        className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${STATUS_META[spk.status].colorClass}`}
-                                      >
-                                        {STATUS_META[spk.status].label}
-                                      </span>
-                                    </div>
-                                  ))}
-                                </div>
-                              )}
-                            </td>
-
-                            <td className="px-4 py-3 text-right whitespace-nowrap">
-                              <button
-                                type="button"
-                                onClick={() => openSpkModalForPo(po)}
-                                title={
-                                  canPrintSpk
-                                    ? 'Buat & Cetak SPK Produksi (Bahan & Film sudah siap)'
-                                    : 'Terbitkan SPK (Mockup Final & spesifikasi otomatis tersalin; status film tetap bisa diperbarui dari SPK & Mode HP)'
-                                }
-                                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
-                                  canPrintSpk
-                                    ? 'bg-blue-600 text-white hover:bg-blue-700'
-                                    : 'bg-indigo-600 text-white hover:bg-indigo-700'
-                                }`}
-                              >
-                                <Printer className="w-3.5 h-3.5" />
-                                Cetak SPK
-                              </button>
-                            </td>
-                          </tr>
-                        );
-                      }
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-
-          {/* Section 2: Kartu Antrean SPK 1-Klik Operator */}
+          {/* Antrean SPK Produksi */}
           <div className="space-y-3">
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-bold text-slate-900">
                 Antrean SPK Produksi ({filteredOrders.length})
               </h2>
               <span className="text-[11px] text-slate-500">
-                Kontrol 1-klik operator: Antrean &rarr; Sedang Proses &rarr; Quality Control &rarr;
-                Selesai
+                Multi-operator &amp; kontrol QC: Antrean &rarr; Proses &rarr; QC &rarr; Selesai
               </span>
             </div>
 
@@ -1328,6 +1064,28 @@ export function ProductionView({ subView }: ProductionViewProps) {
                   const filmUpdatedBy = order.filmAfdukUpdatedBy || linkedPo?.filmAfdukUpdatedBy;
                   const spkFilmKey = `spk-${order.id}`;
 
+                  const selectedOpId =
+                    operatorDraftBySpk[order.id] ?? productionOperators[0]?.id ?? '';
+                  const draftQtyVal = qtyDraftBySpk[order.id] ?? '';
+                  const spkLogs = productionLogs.filter((l) => l.spkId === order.id);
+                  const operatorTotals = spkLogs.reduce<
+                    Array<{ operatorName: string; totalQty: number; hasGagalQc: boolean }>
+                  >((acc, l) => {
+                    const found = acc.find((x) => x.operatorName === l.operatorName);
+                    if (found) {
+                      found.totalQty += Number(l.qtyProduced) || 0;
+                      if (l.qcOutcome === 'gagal_qc') found.hasGagalQc = true;
+                    } else {
+                      acc.push({
+                        operatorName: l.operatorName,
+                        totalQty: Number(l.qtyProduced) || 0,
+                        hasGagalQc: l.qcOutcome === 'gagal_qc',
+                      });
+                    }
+                    return acc;
+                  }, []);
+                  const canResetQc = order.status !== 'queued' || order.completedQty > 0;
+
                   return (
                     <div
                       key={order.id}
@@ -1340,14 +1098,6 @@ export function ProductionView({ subView }: ProductionViewProps) {
                               <span className="font-mono font-bold text-slate-800">
                                 {order.spkNumber}
                               </span>
-                              {order.poNumber && (
-                                <>
-                                  <span className="text-slate-300">·</span>
-                                  <span className="font-mono font-semibold text-indigo-700">
-                                    SO: {order.poNumber}
-                                  </span>
-                                </>
-                              )}
                               <span className="text-slate-300">·</span>
                               <span className="text-slate-500">
                                 Target {formatDateID(order.deadline)}
@@ -1523,6 +1273,25 @@ export function ProductionView({ subView }: ProductionViewProps) {
                               }}
                             />
                           </div>
+
+                          {/* Ringkasan Kontribusi Operator untuk SPK ini */}
+                          {operatorTotals.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                              <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-slate-500">
+                                <Users className="w-3 h-3" />
+                                Operator:
+                              </span>
+                              {operatorTotals.map((op) => (
+                                <span
+                                  key={op.operatorName}
+                                  className="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-[10px] font-semibold text-slate-700"
+                                >
+                                  {op.operatorName}: {formatNumber(op.totalQty)} Pcs
+                                  {op.hasGagalQc ? ' (termasuk QC ulang)' : ''}
+                                </span>
+                              ))}
+                            </div>
+                          )}
                         </div>
 
                         {bom ? (
@@ -1575,96 +1344,209 @@ export function ProductionView({ subView }: ProductionViewProps) {
                         )}
                       </div>
 
-                      {order.status !== 'completed' ? (
-                        <div className="pt-3 border-t border-slate-100 space-y-2">
-                          <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wide text-slate-500">
-                            <span>Tahap 2: Proses &amp; Selesai Cetak</span>
-                            {filmStatus === 'film_ready' && (
-                              <span className="text-emerald-700">Film Ready ✓</span>
-                            )}
-                          </div>
-                          <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="pt-3 border-t border-slate-100 space-y-2.5">
+                        {/* Input Output per Operator (1 SO/SPK bisa dikerjakan > 1 operator) */}
+                        {order.status !== 'completed' && (
+                          <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 space-y-2">
+                            <div className="text-[10px] font-bold uppercase tracking-wide text-slate-600">
+                              Catat Hasil Cetak Operator (Multi-Operator)
+                            </div>
                             <div className="flex flex-wrap items-center gap-1.5">
-                              {order.status === 'queued' && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    updateProductionProgress(
-                                      order.id,
-                                      'in_progress',
-                                      Math.max(order.completedQty, Math.round(order.targetQty * 0.25))
-                                    )
+                              <select
+                                value={selectedOpId}
+                                onChange={(e) =>
+                                  setOperatorDraftBySpk((prev) => ({
+                                    ...prev,
+                                    [order.id]: e.target.value,
+                                  }))
+                                }
+                                className="flex-1 min-w-[140px] px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-medium text-slate-800"
+                              >
+                                <option value="">-- Pilih Operator --</option>
+                                {productionOperators.map((emp) => (
+                                  <option key={emp.id} value={emp.id}>
+                                    {emp.name}
+                                  </option>
+                                ))}
+                              </select>
+                              <input
+                                type="number"
+                                min={1}
+                                value={draftQtyVal}
+                                onChange={(e) =>
+                                  setQtyDraftBySpk((prev) => ({
+                                    ...prev,
+                                    [order.id]: e.target.value,
+                                  }))
+                                }
+                                placeholder="Qty Pcs"
+                                className="w-24 px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-mono"
+                              />
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const qtyVal = Number(draftQtyVal);
+                                  await recordOperatorProductionOutput({
+                                    orderId: order.id,
+                                    operatorId: selectedOpId,
+                                    qtyProduced: qtyVal,
+                                  });
+                                  if (qtyVal > 0 && selectedOpId) {
+                                    setQtyDraftBySpk((prev) => ({ ...prev, [order.id]: '' }));
                                   }
-                                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 cursor-pointer"
-                                >
-                                  <Play className="w-3.5 h-3.5" />
-                                  Mulai
-                                </button>
+                                }}
+                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                                Catat Output
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        {order.status !== 'completed' ? (
+                          <div className="space-y-2">
+                            <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                              <span>Tahap 2: Proses &amp; Selesai Cetak</span>
+                              {filmStatus === 'film_ready' && (
+                                <span className="text-emerald-700">Film Ready ✓</span>
                               )}
-                              {order.status === 'in_progress' && (
-                                <>
+                            </div>
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {order.status === 'queued' && (
                                   <button
                                     type="button"
                                     onClick={() =>
                                       updateProductionProgress(
                                         order.id,
                                         'in_progress',
-                                        Math.min(
-                                          order.targetQty,
-                                          order.completedQty +
-                                            Math.max(1, Math.round(order.targetQty * 0.25))
+                                        Math.max(order.completedQty, Math.round(order.targetQty * 0.25)),
+                                        selectedOpId || undefined
+                                      )
+                                    }
+                                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 cursor-pointer"
+                                  >
+                                    <Play className="w-3.5 h-3.5" />
+                                    Mulai
+                                  </button>
+                                )}
+                                {order.status === 'in_progress' && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        updateProductionProgress(
+                                          order.id,
+                                          'in_progress',
+                                          Math.min(
+                                            order.targetQty,
+                                            order.completedQty +
+                                              Math.max(1, Math.round(order.targetQty * 0.25))
+                                          ),
+                                          selectedOpId || undefined
                                         )
+                                      }
+                                      className="px-3 py-1.5 rounded-lg border border-slate-200 text-slate-700 text-xs font-semibold hover:bg-slate-50 cursor-pointer"
+                                    >
+                                      +25% Output
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        updateProductionProgress(
+                                          order.id,
+                                          'qc',
+                                          order.targetQty,
+                                          selectedOpId || undefined
+                                        )
+                                      }
+                                      className="px-3 py-1.5 rounded-lg bg-cyan-600 text-white text-xs font-semibold hover:bg-cyan-700 cursor-pointer"
+                                    >
+                                      Masuk QC
+                                    </button>
+                                  </>
+                                )}
+                                {order.status === 'qc' && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      updateProductionProgress(
+                                        order.id,
+                                        'in_progress',
+                                        order.completedQty
                                       )
                                     }
                                     className="px-3 py-1.5 rounded-lg border border-slate-200 text-slate-700 text-xs font-semibold hover:bg-slate-50 cursor-pointer"
                                   >
-                                    +25% Output
+                                    Revisi
+                                  </button>
+                                )}
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  completeProductionOrder(order.id, selectedOpId || undefined)
+                                }
+                                title="Selesaikan cetak, potong bahan baku (BOM) & masukkan stok jadi"
+                                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 cursor-pointer"
+                              >
+                                <PackageCheck className="w-3.5 h-3.5" />
+                                Selesai Cetak
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-emerald-700">
+                            <span className="inline-flex items-center gap-1.5">
+                              <CheckCircle className="w-4 h-4 shrink-0" />
+                              Selesai Cetak ✓ — Stok Gudang &amp; BOM Tersinkron
+                            </span>
+                          </div>
+                        )}
+
+                        {/* Tombol Gagal QC: tersedia baik saat proses/QC maupun sesudah Selesai Cetak */}
+                        {canResetQc && (
+                          <div className="pt-1">
+                            {confirmFailQcId === order.id ? (
+                              <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs">
+                                <span className="text-rose-800 font-semibold">
+                                  Reset output ke 0%? Catatan kerja operator tetap dibayar.
+                                </span>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmFailQcId(null)}
+                                    className="px-2.5 py-1 rounded-lg border border-rose-200 bg-white text-slate-700 font-semibold cursor-pointer"
+                                  >
+                                    Batal
                                   </button>
                                   <button
                                     type="button"
-                                    onClick={() =>
-                                      updateProductionProgress(order.id, 'qc', order.targetQty)
-                                    }
-                                    className="px-3 py-1.5 rounded-lg bg-cyan-600 text-white text-xs font-semibold hover:bg-cyan-700 cursor-pointer"
+                                    onClick={async () => {
+                                      await failProductionQc(order.id);
+                                      setConfirmFailQcId(null);
+                                    }}
+                                    className="px-2.5 py-1 rounded-lg bg-rose-600 text-white font-bold hover:bg-rose-700 cursor-pointer"
                                   >
-                                    Masuk QC
+                                    Ya, Gagal QC
                                   </button>
-                                </>
-                              )}
-                              {order.status === 'qc' && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    updateProductionProgress(
-                                      order.id,
-                                      'in_progress',
-                                      order.completedQty
-                                    )
-                                  }
-                                  className="px-3 py-1.5 rounded-lg border border-slate-200 text-slate-700 text-xs font-semibold hover:bg-slate-50 cursor-pointer"
-                                >
-                                  Revisi
-                                </button>
-                              )}
-                            </div>
-
-                            <button
-                              type="button"
-                              onClick={() => completeProductionOrder(order.id)}
-                              title="Selesaikan cetak, potong bahan baku (BOM) & masukkan stok jadi"
-                              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 cursor-pointer"
-                            >
-                              <PackageCheck className="w-3.5 h-3.5" />
-                              Selesai Cetak
-                            </button>
+                                </div>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmFailQcId(order.id)}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-200 bg-rose-50/70 text-rose-700 text-xs font-semibold hover:bg-rose-100 cursor-pointer"
+                              >
+                                <AlertTriangle className="w-3.5 h-3.5" />
+                                Gagal QC (Reset Progress ke Awal)
+                              </button>
+                            )}
                           </div>
-                        </div>
-                      ) : (
-                        <div className="pt-3 border-t border-slate-100 flex items-center gap-1.5 text-xs font-semibold text-emerald-700">
-                          <CheckCircle className="w-4 h-4" />
-                          Tahap 2: Selesai Cetak ✓ — Stok Gudang &amp; BOM Tersinkron
-                        </div>
-                      )}
+                        )}
+                      </div>
                     </div>
                   );
                 })
@@ -1688,9 +1570,9 @@ export function ProductionView({ subView }: ProductionViewProps) {
           <div className="bg-white border border-slate-200 rounded-2xl max-w-lg w-full p-6 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between mb-4">
               <div>
-                <h3 className="text-base font-bold text-slate-900">Cetak SPK Produksi</h3>
+                <h3 className="text-base font-bold text-slate-900">Buat &amp; Cetak SPK Produksi</h3>
                 <p className="text-[11px] text-slate-600 font-semibold mt-0.5">
-                  {spkModalPo.poNumber} · {spkModalPo.brandName} ·{' '}
+                  {spkModalPo.brandName} ·{' '}
                   <span className="text-indigo-700">{modalFilmMeta.label}</span>
                 </p>
               </div>
@@ -1702,6 +1584,32 @@ export function ProductionView({ subView }: ProductionViewProps) {
                 <X className="w-5 h-5" />
               </button>
             </div>
+
+            {activeSalesOrders.length > 1 && (
+              <div className="mb-3 text-xs">
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Pilih Sales Order (SO)
+                </label>
+                <select
+                  value={spkModalPo.id}
+                  onChange={(e) => {
+                    const nextPo = activeSalesOrders.find((p) => p.id === e.target.value);
+                    if (nextPo) openSpkModalForPo(nextPo);
+                  }}
+                  className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white font-semibold"
+                >
+                  {activeSalesOrders.map((poOption) => {
+                    const cust = partnersById[poOption.customerId];
+                    return (
+                      <option key={poOption.id} value={poOption.id}>
+                        {poOption.poNumber} — {poOption.brandName}
+                        {cust ? ` (${cust.name})` : ''}
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+            )}
 
             {/* Preview Mockup Final & Spesifikasi Desain yang otomatis tersalin */}
             <div className="mb-4 rounded-xl border border-indigo-200 bg-indigo-50/50 p-3 flex items-start gap-3">

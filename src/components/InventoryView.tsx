@@ -4,7 +4,6 @@ import {
   ArrowDownLeft,
   ArrowUpRight,
   Boxes,
-  CheckCircle2,
   History,
   Inbox,
   PackageCheck,
@@ -18,11 +17,9 @@ import { ItemType, MovementType, PackagingCategory } from '../types/erp';
 import {
   CATEGORY_COLOR_MAP,
   formatCompactIDR,
-  formatDateID,
   formatDateTimeID,
   formatIDR,
   formatNumber,
-  getTodayISO,
   matchesPeriod,
 } from '../utils/formatters';
 import { computeAutoPoStatus } from '../utils/poStatus';
@@ -43,14 +40,11 @@ export function InventoryView({ createSignal }: InventoryViewProps) {
     itemsById,
     partnersById,
     recordStockMovement,
-    receiveCustomerMakloonMaterial,
     selectedMonth,
     selectedYear,
   } = useErp();
 
-  const [tab, setTab] = useState<'stock' | 'history' | 'client_storage' | 'makloon_consignment'>(
-    'stock'
-  );
+  const [tab, setTab] = useState<'stock' | 'history' | 'client_storage'>('stock');
   const [search, setSearch] = useState('');
   const [catFilter, setCatFilter] = useState<'ALL' | PackagingCategory>('ALL');
   const [typeFilter, setTypeFilter] = useState<'ALL' | ItemType>('ALL');
@@ -61,16 +55,6 @@ export function InventoryView({ createSignal }: InventoryViewProps) {
     movementType: 'in' as MovementType,
     quantity: 100,
     referenceNo: '',
-    notes: '',
-  });
-
-  const [makloonModalOpen, setMakloonModalOpen] = useState(false);
-  const [makloonForm, setMakloonForm] = useState({
-    poId: '',
-    itemId: '',
-    itemName: '',
-    qty: 0,
-    receivedDate: getTodayISO(),
     notes: '',
   });
 
@@ -155,59 +139,6 @@ export function InventoryView({ createSignal }: InventoryViewProps) {
       .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
   }, [customerPos, deliveryOrders, transactions, purchasingOrders, partnersById, itemsById, search]);
 
-  const makloonMasukOrders = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return customerPos
-      .filter((po) => po.orderType === 'makloon_masuk' && !po.returnedToPenawaran)
-      .map((po) => {
-        const cust = partnersById[po.customerId];
-        const orderedQty = po.items.reduce((sum, r) => sum + (Number(r.qty) || 0), 0);
-        const firstMappedItemId = po.items.find((r) => r.itemId && itemsById[r.itemId])?.itemId || '';
-        const productNames = po.items
-          .map((row) => {
-            const it = row.itemId ? itemsById[row.itemId] : null;
-            return it ? it.name : row.customItemName || '-';
-          })
-          .join(', ');
-        return {
-          po,
-          cust,
-          orderedQty,
-          firstMappedItemId,
-          productNames,
-        };
-      })
-      .filter(({ po, cust, productNames }) => {
-        if (!q) return true;
-        const hay = `${po.poNumber} ${po.brandName} ${cust?.name || ''} ${productNames} ${
-          po.customerMaterialItemName || ''
-        }`.toLowerCase();
-        return hay.includes(q);
-      });
-  }, [customerPos, partnersById, itemsById, search]);
-
-  const pendingMakloonCount = useMemo(
-    () => makloonMasukOrders.filter((entry) => !entry.po.customerMaterialReceived).length,
-    [makloonMasukOrders]
-  );
-
-  const openMakloonReceiveModal = (preselectPoId?: string) => {
-    const pendingList = makloonMasukOrders.filter((m) => !m.po.customerMaterialReceived);
-    const chosen =
-      (preselectPoId
-        ? makloonMasukOrders.find((m) => m.po.id === preselectPoId)
-        : pendingList[0] || makloonMasukOrders[0]) || null;
-    setMakloonForm({
-      poId: chosen?.po.id || '',
-      itemId: chosen?.firstMappedItemId || '',
-      itemName: chosen?.productNames || '',
-      qty: chosen?.orderedQty || 100,
-      receivedDate: getTodayISO(),
-      notes: '',
-    });
-    setMakloonModalOpen(true);
-  };
-
   const openMovementModal = (preselectedItemId?: string) => {
     setMovForm({
       itemId: preselectedItemId || items[0]?.id || '',
@@ -256,35 +187,6 @@ export function InventoryView({ createSignal }: InventoryViewProps) {
         />
       </section>
 
-      {/* Banner Antrean Bahan Konsumen Makloon Masuk */}
-      {pendingMakloonCount > 0 && (
-        <div
-          role="region"
-          className="bg-teal-50 border border-teal-300 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-        >
-          <div className="flex items-start gap-2.5 text-xs">
-            <Inbox className="w-4 h-4 text-teal-700 shrink-0 mt-0.5" />
-            <div>
-              <div className="font-bold text-teal-950">
-                {pendingMakloonCount} Order Makloon Masuk Menunggu Bahan Konsumen ke Gudang
-              </div>
-              <div className="text-teal-800 mt-0.5">
-                SO Makloon Masuk tidak melalui Purchasing bahan baku. Catat penerimaan bahan
-                titipan konsumen (bernilai <strong>HPP Rp0</strong>) sebelum proses Mockup &amp; SPK.
-              </div>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => openMakloonReceiveModal()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-teal-700 text-white text-xs font-semibold hover:bg-teal-800 cursor-pointer whitespace-nowrap shrink-0"
-          >
-            <Inbox className="w-3.5 h-3.5" />
-            Terima Bahan Konsumen ke Gudang
-          </button>
-        </div>
-      )}
-
       {/* Toolbar */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-3">
@@ -298,23 +200,6 @@ export function InventoryView({ createSignal }: InventoryViewProps) {
             >
               <Boxes className="w-3.5 h-3.5" />
               Stok Gudang
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab('makloon_consignment')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
-                tab === 'makloon_consignment'
-                  ? 'bg-white text-teal-800 shadow-sm'
-                  : 'text-slate-600'
-              }`}
-            >
-              <Inbox className="w-3.5 h-3.5" />
-              Titipan Makloon ({makloonMasukOrders.length})
-              {pendingMakloonCount > 0 && (
-                <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-mono text-[10px] font-bold">
-                  {pendingMakloonCount}
-                </span>
-              )}
             </button>
             <button
               type="button"
@@ -377,15 +262,6 @@ export function InventoryView({ createSignal }: InventoryViewProps) {
               className="w-full pl-9 pr-3 py-2 bg-white border border-slate-200 rounded-lg text-xs"
             />
           </div>
-          <button
-            type="button"
-            disabled={makloonMasukOrders.length === 0}
-            onClick={() => openMakloonReceiveModal()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-teal-700 text-white text-xs font-semibold hover:bg-teal-800 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
-          >
-            <Inbox className="w-4 h-4" />
-            Terima Bahan Konsumen ke Gudang
-          </button>
           <button
             type="button"
             disabled={items.length === 0}
@@ -552,121 +428,6 @@ export function InventoryView({ createSignal }: InventoryViewProps) {
                       </tr>
                     );
                   })
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
-      {/* Makloon Consignment Stock (Titipan Bahan Konsumen HPP Rp0) */}
-      {tab === 'makloon_consignment' && (
-        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-          <div className="px-4 py-3 bg-teal-50/80 border-b border-teal-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
-            <div className="font-semibold text-teal-950">
-              Stok Titipan Bahan Konsumen — Order Makloon Masuk (Barang Konsumen Dicetak di WJP)
-            </div>
-            <div className="text-[11px] text-teal-800">
-              Dicatat dengan nilai <strong>HPP Rp0</strong> tanpa Purchasing bahan baku, sebelum
-              lanjut ke proses Mockup &amp; SPK.
-            </div>
-          </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
-                <tr>
-                  <th className="px-4 py-3 font-semibold">No. SO / PO &amp; Tanggal</th>
-                  <th className="px-4 py-3 font-semibold">Konsumen &amp; Brand</th>
-                  <th className="px-4 py-3 font-semibold">Produk / Bahan Titipan</th>
-                  <th className="px-4 py-3 font-semibold text-right">Qty Order</th>
-                  <th className="px-4 py-3 font-semibold text-right">Qty Diterima</th>
-                  <th className="px-4 py-3 font-semibold text-right">Nilai HPP</th>
-                  <th className="px-4 py-3 font-semibold">Status &amp; Tgl Terima</th>
-                  <th className="px-4 py-3 font-semibold text-right">Aksi</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {makloonMasukOrders.length === 0 ? (
-                  <tr>
-                    <td colSpan={8} className="px-4 py-10 text-center text-slate-500">
-                      Belum ada Sales Order bertipe &quot;Makloon Masuk (Barang Konsumen Dicetak di
-                      WJP)&quot;. Pilih opsi tersebut pada form Input PO / Penawaran.
-                    </td>
-                  </tr>
-                ) : (
-                  makloonMasukOrders.map(({ po, cust, orderedQty, productNames }) => (
-                    <tr key={po.id} className="hover:bg-teal-50/20">
-                      <td className="px-4 py-3 whitespace-nowrap">
-                        <div className="font-mono font-bold text-slate-900">{po.poNumber}</div>
-                        <div className="text-[11px] text-slate-500">{formatDateID(po.poDate)}</div>
-                      </td>
-                      <td className="px-4 py-3">
-                        <div className="font-semibold text-slate-900">{cust?.name || '-'}</div>
-                        <div className="text-[11px] font-semibold text-blue-700">
-                          {po.brandName || '-'}
-                        </div>
-                      </td>
-                      <td className="px-4 py-3 max-w-xs">
-                        <div className="font-semibold text-slate-900">
-                          {po.customerMaterialItemName || productNames}
-                        </div>
-                        {po.customerMaterialNotes && (
-                          <div className="text-[11px] text-slate-500 truncate">
-                            {po.customerMaterialNotes}
-                          </div>
-                        )}
-                      </td>
-                      <td className="px-4 py-3 text-right font-mono tabular-nums font-semibold whitespace-nowrap">
-                        {formatNumber(orderedQty)} Pcs
-                      </td>
-                      <td className="px-4 py-3 text-right font-mono tabular-nums font-bold text-teal-800 whitespace-nowrap">
-                        {po.customerMaterialReceived
-                          ? `${formatNumber(po.customerMaterialQty || orderedQty)} Pcs`
-                          : '-'}
-                      </td>
-                      <td className="px-4 py-3 text-right font-mono font-bold text-slate-700 whitespace-nowrap">
-                        <span className="inline-flex items-center px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-800 text-[11px]">
-                          Rp 0
-                        </span>
-                      </td>
-                      <td className="px-4 py-3 whitespace-nowrap">
-                        {po.customerMaterialReceived ? (
-                          <div>
-                            <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold">
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                              Siap Mockup &amp; SPK
-                            </span>
-                            {po.customerMaterialReceivedAt && (
-                              <div className="text-[10px] text-slate-500 font-mono">
-                                Diterima: {formatDateID(po.customerMaterialReceivedAt)}
-                              </div>
-                            )}
-                          </div>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 text-amber-700 font-semibold">
-                            <AlertCircle className="w-3.5 h-3.5" />
-                            Menunggu Bahan Konsumen
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-4 py-3 text-right whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={() => openMakloonReceiveModal(po.id)}
-                          className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
-                            po.customerMaterialReceived
-                              ? 'border border-slate-200 text-slate-700 hover:bg-teal-50 hover:text-teal-800'
-                              : 'bg-teal-700 text-white hover:bg-teal-800'
-                          }`}
-                        >
-                          <Inbox className="w-3.5 h-3.5" />
-                          {po.customerMaterialReceived
-                            ? 'Perbarui Penerimaan'
-                            : 'Terima Bahan Konsumen ke Gudang'}
-                        </button>
-                      </td>
-                    </tr>
-                  ))
                 )}
               </tbody>
             </table>
@@ -848,173 +609,6 @@ export function InventoryView({ createSignal }: InventoryViewProps) {
                   className="px-4 py-2 rounded-lg bg-amber-600 text-white font-semibold hover:bg-amber-700 cursor-pointer"
                 >
                   Simpan Mutasi
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-      {/* Modal: Terima Bahan Konsumen ke Gudang (Makloon Masuk HPP Rp0) */}
-      {makloonModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 rounded-2xl max-w-lg w-full p-6">
-            <div className="flex items-center justify-between mb-4">
-              <div>
-                <h3 className="text-base font-bold text-slate-900">
-                  Terima Bahan Konsumen ke Gudang
-                </h3>
-                <p className="text-[11px] text-slate-500 mt-0.5">
-                  Catat stok titipan konsumen Makloon Masuk (bernilai HPP Rp0) sebelum Mockup &amp; SPK.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setMakloonModalOpen(false)}
-                className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <form
-              className="space-y-3 text-xs"
-              onSubmit={async (e) => {
-                e.preventDefault();
-                if (!makloonForm.poId) return;
-                await receiveCustomerMakloonMaterial(makloonForm.poId, {
-                  itemId: makloonForm.itemId || undefined,
-                  itemName: makloonForm.itemName,
-                  qty: makloonForm.qty,
-                  receivedDate: makloonForm.receivedDate,
-                  notes: makloonForm.notes,
-                });
-                setMakloonModalOpen(false);
-                setTab('makloon_consignment');
-              }}
-            >
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">
-                  Pilih Nomor SO Makloon Masuk <span className="text-rose-600">*</span>
-                </label>
-                <select
-                  required
-                  value={makloonForm.poId}
-                  onChange={(e) => {
-                    const chosen = makloonMasukOrders.find((m) => m.po.id === e.target.value);
-                    setMakloonForm({
-                      ...makloonForm,
-                      poId: e.target.value,
-                      itemId: chosen?.firstMappedItemId || '',
-                      itemName: chosen?.productNames || '',
-                      qty: chosen?.orderedQty || 100,
-                    });
-                  }}
-                  className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white font-medium"
-                >
-                  <option value="">-- Pilih SO Makloon Masuk --</option>
-                  {makloonMasukOrders.map(({ po, cust, orderedQty }) => (
-                    <option key={po.id} value={po.id}>
-                      {po.poNumber} — {po.brandName || cust?.name || ''} ({formatNumber(orderedQty)}{' '}
-                      Pcs){po.customerMaterialReceived ? ' ✓ Sudah Diterima' : ''}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">
-                  Nama / Deskripsi Bahan Titipan Konsumen <span className="text-rose-600">*</span>
-                </label>
-                <input
-                  required
-                  value={makloonForm.itemName}
-                  onChange={(e) => setMakloonForm({ ...makloonForm, itemName: e.target.value })}
-                  placeholder="Contoh: Cup Plastik Polos 16oz titipan konsumen"
-                  maxLength={180}
-                  className="w-full px-3 py-2 border border-slate-200 rounded-lg"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Qty Diterima (Pcs) <span className="text-rose-600">*</span>
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    required
-                    value={makloonForm.qty}
-                    onChange={(e) =>
-                      setMakloonForm({ ...makloonForm, qty: Number(e.target.value) })
-                    }
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Tanggal Diterima <span className="text-rose-600">*</span>
-                  </label>
-                  <input
-                    type="date"
-                    required
-                    value={makloonForm.receivedDate}
-                    onChange={(e) =>
-                      setMakloonForm({ ...makloonForm, receivedDate: e.target.value })
-                    }
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg font-mono"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">
-                  Link SKU Master (Opsional untuk Log Mutasi)
-                </label>
-                <select
-                  value={makloonForm.itemId}
-                  onChange={(e) => setMakloonForm({ ...makloonForm, itemId: e.target.value })}
-                  className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white"
-                >
-                  <option value="">-- Tidak Perlu Tautan SKU Master --</option>
-                  {items.map((item) => (
-                    <option key={item.id} value={item.id}>
-                      {item.sku} — {item.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="bg-teal-50 border border-teal-200 rounded-xl px-3.5 py-2.5 flex items-center justify-between">
-                <span className="font-semibold text-teal-900">Nilai HPP Stok Titipan</span>
-                <span className="font-mono font-bold text-teal-900">Rp 0 (Titipan Konsumen)</span>
-              </div>
-
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">
-                  Catatan Penerimaan Gudang
-                </label>
-                <input
-                  value={makloonForm.notes}
-                  onChange={(e) => setMakloonForm({ ...makloonForm, notes: e.target.value })}
-                  placeholder="Contoh: 10 dus bahan diterima baik, siap antre Mockup & SPK"
-                  maxLength={240}
-                  className="w-full px-3 py-2 border border-slate-200 rounded-lg"
-                />
-              </div>
-
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setMakloonModalOpen(false)}
-                  className="px-4 py-2 rounded-lg border border-slate-200 text-slate-700 font-semibold cursor-pointer"
-                >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 rounded-lg bg-teal-700 text-white font-semibold hover:bg-teal-800 cursor-pointer"
-                >
-                  Simpan Titipan (HPP Rp0)
                 </button>
               </div>
             </form>

@@ -9,6 +9,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  isTransientNetworkError,
   onSnapshot,
   query,
   refreshAllCollections,
@@ -45,7 +46,9 @@ import {
   PoPaymentStatus,
   PoStatus,
   PrintSidesType,
+  ProductionLog,
   ProductionOrder,
+  ProductionQcOutcome,
   ProductionStatus,
   PurchasingOrder,
   PurchasingType,
@@ -122,6 +125,7 @@ const ALL_ERP_COLLECTIONS = [
   'deliveryOrders',
   'inventoryMovements',
   'productionOrders',
+  'productionLogs',
   'financeTransactions',
   'masterBoms',
   'masterMachines',
@@ -192,6 +196,7 @@ interface ErpContextValue {
   deliveryOrders: DeliveryOrder[];
   movements: InventoryMovement[];
   orders: ProductionOrder[];
+  productionLogs: ProductionLog[];
   transactions: FinanceTransaction[];
 
   // Live relational lookup maps
@@ -337,6 +342,10 @@ interface ErpContextValue {
     payloads: Array<Omit<PurchasingOrder, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>>
   ) => Promise<void>;
   updatePurchasingSubconStage: (purchId: string, nextStage: SubconStage) => Promise<void>;
+  updatePurchasingOrderPrice: (
+    purchId: string,
+    payload: { unitCost: number; qty?: number; notes?: string }
+  ) => Promise<void>;
   receivePurchasingOrder: (purchId: string) => Promise<void>;
   deletePurchasingOrder: (purchId: string) => Promise<void>;
 
@@ -413,9 +422,32 @@ interface ErpContextValue {
   updateProductionProgress: (
     orderId: string,
     status: ProductionStatus,
-    completedQty: number
+    completedQty: number,
+    operatorId?: string
   ) => Promise<void>;
-  completeProductionOrder: (orderId: string) => Promise<void>;
+  completeProductionOrder: (orderId: string, operatorId?: string) => Promise<void>;
+  recordOperatorProductionOutput: (payload: {
+    orderId: string;
+    operatorId: string;
+    qtyProduced: number;
+    workDate?: string;
+    notes?: string;
+    nextStatus?: ProductionStatus;
+  }) => Promise<void>;
+  recordManualProductionLog: (payload: {
+    spkNumber?: string;
+    poId?: string;
+    productId?: string;
+    productName: string;
+    printType: string;
+    operatorId: string;
+    qtyProduced: number;
+    workDate: string;
+    qcOutcome?: ProductionQcOutcome;
+    notes?: string;
+  }) => Promise<void>;
+  failProductionQc: (orderId: string, reason?: string) => Promise<void>;
+  deleteProductionLog: (logId: string) => Promise<void>;
 
   // Finance / Monitoring AR actions
   createFinanceTransaction: (
@@ -471,6 +503,7 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
   const [deliveryOrders, setDeliveryOrders] = useState<DeliveryOrder[]>([]);
   const [movements, setMovements] = useState<InventoryMovement[]>([]);
   const [orders, setOrders] = useState<ProductionOrder[]>([]);
+  const [productionLogs, setProductionLogs] = useState<ProductionLog[]>([]);
   const [transactions, setTransactions] = useState<FinanceTransaction[]>([]);
 
   const [stagedProducts, setStagedProducts] = useState<ParsedMasterProductRow[]>([]);
@@ -674,7 +707,11 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
             }
           }
         } catch (error) {
-          console.error('Supabase profile sync error:', error);
+          if (isTransientNetworkError(error)) {
+            console.warn('Supabase profile sync warning (jaringan):', error);
+          } else {
+            console.error('Supabase profile sync error:', error);
+          }
           if (mounted && syncId === activeSyncId) {
             // Tetap izinkan UI terbuka agar user dapat melihat panduan SQL setup / Import JSON
             setProfile({
@@ -693,11 +730,14 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
               schemaVersion: CURRENT_SCHEMA_VERSION,
             });
             pushToast({
-              title: 'Sinkronisasi Profil Supabase',
-              description:
-                error instanceof Error
-                  ? error.message
-                  : 'Pastikan tabel erp_collections sudah dibuat di Supabase SQL Editor.',
+              title: isTransientNetworkError(error)
+                ? 'Koneksi Supabase Terganggu'
+                : 'Sinkronisasi Profil Supabase',
+              description: isTransientNetworkError(error)
+                ? 'Gagal menghubungi server Supabase sementara. Sistem akan mencoba menyambung ulang otomatis.'
+                : error instanceof Error
+                ? error.message
+                : 'Pastikan tabel erp_collections sudah dibuat di Supabase SQL Editor.',
               variant: 'warning',
             });
           }
@@ -722,6 +762,7 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
         setDeliveryOrders([]);
         setMovements([]);
         setOrders([]);
+        setProductionLogs([]);
         setTransactions([]);
         setStagedProducts([]);
         setStagedCustomers([]);
@@ -801,23 +842,34 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
     }
 
     setDataLoading(true);
-    let pendingInitial = 14;
+    let pendingInitial = 15;
     let errorToastShown = false;
+    let errorLogged = false;
     const markLoaded = () => {
       pendingInitial = Math.max(0, pendingInitial - 1);
       if (pendingInitial === 0) setDataLoading(false);
       setLastSyncedAt(new Date());
     };
     const handleListError = (colName: string, err: Error) => {
-      console.error(`Supabase listener error (${colName}):`, err.message);
+      const transient = isTransientNetworkError(err);
+      if (!errorLogged) {
+        errorLogged = true;
+        if (transient) {
+          console.warn(`Supabase connection interrupted (${colName}):`, err.message);
+        } else {
+          console.error(`Supabase listener error (${colName}):`, err.message);
+        }
+      }
       pendingInitial = Math.max(0, pendingInitial - 1);
       if (pendingInitial === 0) setDataLoading(false);
       if (!errorToastShown) {
         errorToastShown = true;
         pushToast({
-          title: 'Gagal Memuat Data Supabase',
-          description: err.message,
-          variant: 'error',
+          title: transient ? 'Koneksi Supabase Terputus Sementara' : 'Gagal Memuat Data Supabase',
+          description: transient
+            ? 'Tidak dapat terhubung ke server Supabase saat ini. Sistem mencoba menyambung ulang secara otomatis.'
+            : err.message,
+          variant: transient ? 'warning' : 'error',
         });
       }
     };
@@ -1088,6 +1140,39 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
       (err) => handleListError('productionOrders', err)
     );
 
+    const unsubProductionLogs = onSnapshot(
+      collection(db, 'productionLogs'),
+      (snap) => {
+        const rows = snap.docs.map((d) => {
+          const data = d.data() as Partial<ProductionLog>;
+          return {
+            ...data,
+            id: data.id || d.id,
+            spkId: data.spkId || '',
+            spkNumber: data.spkNumber || '-',
+            productName: data.productName || '-',
+            printType: data.printType || 'Lainnya',
+            operatorId: data.operatorId || '',
+            operatorName: data.operatorName || '-',
+            qtyProduced: typeof data.qtyProduced === 'number' ? data.qtyProduced : 0,
+            workDate: data.workDate || '',
+            qcOutcome:
+              data.qcOutcome === 'lulus' || data.qcOutcome === 'gagal_qc'
+                ? data.qcOutcome
+                : 'proses',
+          } as ProductionLog;
+        });
+        rows.sort((a, b) => {
+          const dCmp = (b.workDate || '').localeCompare(a.workDate || '');
+          if (dCmp !== 0) return dCmp;
+          return (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0);
+        });
+        setProductionLogs(rows);
+        markLoaded();
+      },
+      (err) => handleListError('productionLogs', err)
+    );
+
     const unsubFinance = onSnapshot(
       collection(db, 'financeTransactions'),
       (snap) => {
@@ -1127,6 +1212,7 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
       unsubDo();
       unsubMovements();
       unsubOrders();
+      unsubProductionLogs();
       unsubFinance();
     };
   }, [authReady, schemaReady, user, pushToast]);
@@ -1226,6 +1312,9 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
     orders.forEach((o) => {
       if (o.deadline?.length >= 4) set.add(o.deadline.slice(0, 4));
     });
+    productionLogs.forEach((l) => {
+      if (l.workDate?.length >= 4) set.add(l.workDate.slice(0, 4));
+    });
     transactions.forEach((t) => {
       if (t.txDate?.length >= 4) set.add(t.txDate.slice(0, 4));
     });
@@ -1234,7 +1323,7 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
       if (yr) set.add(String(yr));
     });
     return Array.from(set).sort().reverse();
-  }, [customerPos, purchasingOrders, deliveryOrders, orders, transactions, movements]);
+  }, [customerPos, purchasingOrders, deliveryOrders, orders, productionLogs, transactions, movements]);
 
   const resetPeriodFilter = useCallback(() => {
     setSelectedMonth('ALL');
@@ -3380,14 +3469,76 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
       try {
         await batch.commit();
         pushToast({
-          title: willComplete ? 'Barang Jadi Diterima dari Vendor' : 'Bahan Dikirim ke Vendor',
+          title: willComplete
+            ? 'Barang Jadi Diterima dari Vendor'
+            : 'Titipan Makloon Dikirim ke Vendor',
           description: willComplete
-            ? `${pur.purchNumber} selesai makloon dan siap untuk proses SO ${linkedPo?.poNumber || ''}.`
-            : `${pur.purchNumber} ditandai "Bahan Dikirim ke Vendor".`,
+            ? `${pur.purchNumber} selesai makloon dan barang telah diterima untuk SO ${linkedPo?.poNumber || ''}.`
+            : `${pur.purchNumber} ditandai "Titipan Makloon · Bahan di Vendor".`,
           variant: 'success',
         });
       } catch (error) {
         handleFirestoreError(error, OperationType.UPDATE, `purchasingOrders/${purchId}`);
+      }
+    },
+    [user, purchasingOrders, posById, pushToast]
+  );
+
+  const updatePurchasingOrderPrice = useCallback(
+    async (
+      purchId: string,
+      payload: { unitCost: number; qty?: number; notes?: string }
+    ) => {
+      if (!user) return;
+      const pur = purchasingOrders.find((p) => p.id === purchId);
+      if (!pur) return;
+
+      const canEditQty = !(pur.status === 'received' && pur.purchaseType === 'general_stock');
+      const nextQty =
+        canEditQty && payload.qty !== undefined
+          ? Math.max(1, clampNonNegativeNumber(payload.qty))
+          : Math.max(1, clampNonNegativeNumber(pur.qty));
+      const nextUnitCost = clampNonNegativeNumber(payload.unitCost);
+      const nextTotalAmount = nextQty * nextUnitCost;
+      const nextNotes =
+        payload.notes !== undefined ? clampText(payload.notes, 240) : pur.notes || '';
+
+      const batch = writeBatch(db);
+      const now = serverTimestamp();
+
+      batch.update(doc(db, 'purchasingOrders', pur.id), {
+        qty: nextQty,
+        unitCost: nextUnitCost,
+        totalAmount: nextTotalAmount,
+        notes: nextNotes,
+        updatedAt: now,
+      });
+
+      const linkedPo =
+        isSoLinkedPurchasingType(pur.purchaseType) && pur.poId ? posById[pur.poId] : undefined;
+      if (linkedPo) {
+        const linkedOrders = purchasingOrders.filter(
+          (p) => isSoLinkedPurchasingType(p.purchaseType) && p.poId === linkedPo.id
+        );
+        const nextHpp = linkedOrders.reduce(
+          (s, p) => s + (p.id === pur.id ? nextTotalAmount : Number(p.totalAmount) || 0),
+          0
+        );
+        batch.update(doc(db, 'customerPos', linkedPo.id), {
+          hppAccumulated: clampNonNegativeNumber(nextHpp),
+          updatedAt: now,
+        });
+      }
+
+      try {
+        await batch.commit();
+        pushToast({
+          title: 'Harga Beli Final Disimpan',
+          description: `${pur.purchNumber}: harga satuan menjadi Rp ${nextUnitCost.toLocaleString('id-ID')} (Total Rp ${nextTotalAmount.toLocaleString('id-ID')}).`,
+          variant: 'success',
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, `purchasingOrders/${purchId}/price`);
       }
     },
     [user, purchasingOrders, posById, pushToast]
@@ -4359,18 +4510,51 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
   );
 
   const updateProductionProgress = useCallback(
-    async (orderId: string, status: ProductionStatus, completedQty: number) => {
+    async (
+      orderId: string,
+      status: ProductionStatus,
+      completedQty: number,
+      operatorId?: string
+    ) => {
       const order = orders.find((o) => o.id === orderId);
       if (!order || status === 'completed') return;
       const nextCompletedQty = Math.min(order.targetQty, clampNonNegativeNumber(completedQty));
+      const deltaQty = Math.max(0, nextCompletedQty - (Number(order.completedQty) || 0));
+      const emp = operatorId ? employeesById[operatorId] : undefined;
       try {
         const batch = writeBatch(db);
         const now = serverTimestamp();
+        const todayIso = new Date().toISOString().slice(0, 10);
         batch.update(doc(db, 'productionOrders', orderId), {
           status,
           completedQty: nextCompletedQty,
           updatedAt: now,
         });
+        if (user && emp && deltaQty > 0) {
+          const linkedPo = order.poId ? posById[order.poId] : undefined;
+          const product = order.productId ? itemsById[order.productId] : undefined;
+          const logId = generateDocId('plog');
+          batch.set(doc(db, 'productionLogs', logId), {
+            id: logId,
+            ownerId: user.uid,
+            spkId: order.id,
+            spkNumber: order.spkNumber,
+            ...(order.poId ? { poId: order.poId } : {}),
+            ...(order.poNumber ? { poNumber: order.poNumber } : {}),
+            ...(linkedPo?.brandName ? { brandName: clampText(linkedPo.brandName, 120) } : {}),
+            ...(order.productId ? { productId: order.productId } : {}),
+            productName: clampText(product?.name || order.productName || 'Produk Produksi', 180),
+            printType: clampText(order.printType || 'Produksi Umum', 60),
+            operatorId: emp.id,
+            operatorName: clampText(emp.name, 120),
+            qtyProduced: deltaQty,
+            workDate: todayIso,
+            qcOutcome: 'proses' as ProductionQcOutcome,
+            notes: `Update progres ${order.spkNumber}`,
+            createdAt: now,
+            updatedAt: now,
+          });
+        }
         if (order.poId && posById[order.poId]) {
           const linkedPo = posById[order.poId];
           const simulatedOrders = orders.map((o) =>
@@ -4391,23 +4575,27 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
         await batch.commit();
         pushToast({
           title: 'Progres Produksi Diperbarui',
-          description: `${order.spkNumber} kini berstatus ${status === 'in_progress' ? 'Sedang Proses' : status === 'qc' ? 'Quality Control' : 'Antrean'}.`,
+          description: emp && deltaQty > 0
+            ? `${order.spkNumber} · +${deltaQty} Pcs dicatat untuk ${emp.name}.`
+            : `${order.spkNumber} kini berstatus ${status === 'in_progress' ? 'Sedang Proses' : status === 'qc' ? 'Quality Control' : 'Antrean'}.`,
           variant: 'info',
         });
       } catch (error) {
         handleFirestoreError(error, OperationType.UPDATE, `productionOrders/${orderId}`);
       }
     },
-    [orders, posById, deliveryOrders, transactions, purchasingOrders, pushToast]
+    [user, orders, employeesById, itemsById, posById, deliveryOrders, transactions, purchasingOrders, pushToast]
   );
 
   const completeProductionOrder = useCallback(
-    async (orderId: string) => {
+    async (orderId: string, operatorId?: string) => {
       if (!user) return;
       const order = orders.find((o) => o.id === orderId);
       if (!order || order.status === 'completed') return;
 
       const product = order.productId ? itemsById[order.productId] : undefined;
+      const emp = operatorId ? employeesById[operatorId] : undefined;
+      const remainingDelta = Math.max(0, order.targetQty - (Number(order.completedQty) || 0));
 
       const batch = writeBatch(db);
       const now = serverTimestamp();
@@ -4422,6 +4610,41 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
         completedQty: order.targetQty,
         updatedAt: now,
       });
+
+      // Catat sisa output ke operator jika dipilih, dan tandai log 'proses' SPK ini menjadi 'lulus'
+      if (emp && remainingDelta > 0) {
+        const linkedPo = order.poId ? posById[order.poId] : undefined;
+        const logId = generateDocId('plog');
+        batch.set(doc(db, 'productionLogs', logId), {
+          id: logId,
+          ownerId: user.uid,
+          spkId: order.id,
+          spkNumber: order.spkNumber,
+          ...(order.poId ? { poId: order.poId } : {}),
+          ...(order.poNumber ? { poNumber: order.poNumber } : {}),
+          ...(linkedPo?.brandName ? { brandName: clampText(linkedPo.brandName, 120) } : {}),
+          ...(order.productId ? { productId: order.productId } : {}),
+          productName: clampText(product?.name || order.productName || 'Produk Produksi', 180),
+          printType: clampText(order.printType || 'Produksi Umum', 60),
+          operatorId: emp.id,
+          operatorName: clampText(emp.name, 120),
+          qtyProduced: remainingDelta,
+          workDate: todayIso,
+          qcOutcome: 'lulus' as ProductionQcOutcome,
+          notes: `Penyelesaian cetak ${order.spkNumber}`,
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+
+      for (const existingLog of productionLogs) {
+        if (existingLog.spkId === order.id && existingLog.qcOutcome === 'proses') {
+          batch.update(doc(db, 'productionLogs', existingLog.id), {
+            qcOutcome: 'lulus' as ProductionQcOutcome,
+            updatedAt: now,
+          });
+        }
+      }
 
       if (order.poId && posById[order.poId]) {
         const linkedPo = posById[order.poId];
@@ -4522,7 +4745,285 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
         handleFirestoreError(error, OperationType.WRITE, `productionOrders/${order.id}/complete`);
       }
     },
-    [user, profile, orders, posById, deliveryOrders, transactions, purchasingOrders, itemsById, bomsByProductId, pushToast]
+    [user, profile, orders, productionLogs, employeesById, posById, deliveryOrders, transactions, purchasingOrders, itemsById, bomsByProductId, pushToast]
+  );
+
+  const recordOperatorProductionOutput = useCallback(
+    async (payload: {
+      orderId: string;
+      operatorId: string;
+      qtyProduced: number;
+      workDate?: string;
+      notes?: string;
+      nextStatus?: ProductionStatus;
+    }) => {
+      if (!user) return;
+      const order = orders.find((o) => o.id === payload.orderId);
+      const emp = employeesById[payload.operatorId];
+      const qtyProduced = Math.round(clampNonNegativeNumber(payload.qtyProduced));
+      if (!order || !emp || qtyProduced <= 0) {
+        pushToast({
+          title: 'Data Output Operator Tidak Valid',
+          description: 'Pilih operator dan masukkan jumlah hasil cetak lebih dari 0.',
+          variant: 'warning',
+        });
+        return;
+      }
+
+      const product = order.productId ? itemsById[order.productId] : undefined;
+      const linkedPo = order.poId ? posById[order.poId] : undefined;
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const workDate = clampText(payload.workDate || todayIso, 20);
+      const nextCompletedQty = Math.min(
+        order.targetQty,
+        (Number(order.completedQty) || 0) + qtyProduced
+      );
+      const nextStatus: ProductionStatus =
+        payload.nextStatus && payload.nextStatus !== 'completed'
+          ? payload.nextStatus
+          : nextCompletedQty >= order.targetQty
+          ? 'qc'
+          : 'in_progress';
+
+      const batch = writeBatch(db);
+      const now = serverTimestamp();
+      const logId = generateDocId('plog');
+
+      batch.set(doc(db, 'productionLogs', logId), {
+        id: logId,
+        ownerId: user.uid,
+        spkId: order.id,
+        spkNumber: order.spkNumber,
+        ...(order.poId ? { poId: order.poId } : {}),
+        ...(order.poNumber ? { poNumber: order.poNumber } : {}),
+        ...(linkedPo?.brandName ? { brandName: clampText(linkedPo.brandName, 120) } : {}),
+        ...(order.productId ? { productId: order.productId } : {}),
+        productName: clampText(product?.name || order.productName || 'Produk Produksi', 180),
+        printType: clampText(order.printType || 'Produksi Umum', 60),
+        operatorId: emp.id,
+        operatorName: clampText(emp.name, 120),
+        qtyProduced,
+        workDate,
+        qcOutcome: 'proses' as ProductionQcOutcome,
+        notes: clampText(payload.notes || '', 240),
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      if (order.status !== 'completed') {
+        batch.update(doc(db, 'productionOrders', order.id), {
+          completedQty: nextCompletedQty,
+          status: nextStatus,
+          updatedAt: now,
+        });
+      }
+
+      if (linkedPo) {
+        const simulatedOrders = orders.map((o) =>
+          o.id === order.id && o.status !== 'completed'
+            ? { ...o, completedQty: nextCompletedQty, status: nextStatus }
+            : o
+        );
+        const autoStatus = computeAutoPoStatus(
+          linkedPo,
+          deliveryOrders,
+          transactions,
+          purchasingOrders,
+          simulatedOrders
+        );
+        batch.update(doc(db, 'customerPos', linkedPo.id), {
+          status: autoStatus.mappedPoStatus,
+          updatedAt: now,
+        });
+      }
+
+      try {
+        await batch.commit();
+        pushToast({
+          title: 'Output Operator Tercatat',
+          description: `${emp.name} mencetak ${qtyProduced.toLocaleString('id-ID')} Pcs (${order.spkNumber}).`,
+          variant: 'success',
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, `productionLogs/${logId}`);
+      }
+    },
+    [user, orders, employeesById, itemsById, posById, deliveryOrders, transactions, purchasingOrders, pushToast]
+  );
+
+  const recordManualProductionLog = useCallback(
+    async (payload: {
+      spkNumber?: string;
+      poId?: string;
+      productId?: string;
+      productName: string;
+      printType: string;
+      operatorId: string;
+      qtyProduced: number;
+      workDate: string;
+      qcOutcome?: ProductionQcOutcome;
+      notes?: string;
+    }) => {
+      if (!user) return;
+      const emp = employeesById[payload.operatorId];
+      const qtyProduced = Math.round(clampNonNegativeNumber(payload.qtyProduced));
+      if (!emp || qtyProduced <= 0 || !payload.productName.trim()) {
+        pushToast({
+          title: 'Data Rekap Belum Lengkap',
+          description: 'Pilih operator, isi nama produk, dan qty lebih dari 0.',
+          variant: 'warning',
+        });
+        return;
+      }
+
+      const logId = generateDocId('plog');
+      const now = serverTimestamp();
+      const linkedPo = payload.poId ? posById[payload.poId] : undefined;
+
+      try {
+        await setDoc(doc(db, 'productionLogs', logId), {
+          id: logId,
+          ownerId: user.uid,
+          spkId: '',
+          spkNumber: clampText(payload.spkNumber || 'MANUAL', 50),
+          ...(payload.poId ? { poId: payload.poId } : {}),
+          ...(linkedPo?.poNumber ? { poNumber: linkedPo.poNumber } : {}),
+          ...(linkedPo?.brandName ? { brandName: clampText(linkedPo.brandName, 120) } : {}),
+          ...(payload.productId ? { productId: payload.productId } : {}),
+          productName: clampText(payload.productName, 180),
+          printType: clampText(payload.printType || 'Produksi Umum', 60),
+          operatorId: emp.id,
+          operatorName: clampText(emp.name, 120),
+          qtyProduced,
+          workDate: clampText(payload.workDate || new Date().toISOString().slice(0, 10), 20),
+          qcOutcome: (payload.qcOutcome || 'lulus') as ProductionQcOutcome,
+          notes: clampText(payload.notes || 'Input manual rekap produksi', 240),
+          createdAt: now,
+          updatedAt: now,
+        });
+        pushToast({
+          title: 'Catatan Rekap Produksi Disimpan',
+          description: `${emp.name} · ${qtyProduced.toLocaleString('id-ID')} Pcs ditambahkan ke Rekap Produksi.`,
+          variant: 'success',
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, `productionLogs/${logId}`);
+      }
+    },
+    [user, employeesById, posById, pushToast]
+  );
+
+  const failProductionQc = useCallback(
+    async (orderId: string, reason?: string) => {
+      if (!user) return;
+      const order = orders.find((o) => o.id === orderId);
+      if (!order) return;
+
+      const wasCompleted = order.status === 'completed';
+      const product = order.productId ? itemsById[order.productId] : undefined;
+      const cleanReason = clampText(reason || 'Gagal QC — cetak ulang dari awal', 180);
+
+      const batch = writeBatch(db);
+      const now = serverTimestamp();
+
+      // Kembalikan progres SPK ke 0% (antrean awal)
+      batch.update(doc(db, 'productionOrders', order.id), {
+        status: 'queued' as ProductionStatus,
+        completedQty: 0,
+        updatedAt: now,
+      });
+
+      // Pertahankan seluruh riwayat produksi operator & tandai sebagai gagal_qc agar upah operator tetap dibayar
+      for (const log of productionLogs) {
+        if (log.spkId === order.id && log.qcOutcome !== 'gagal_qc') {
+          batch.update(doc(db, 'productionLogs', log.id), {
+            qcOutcome: 'gagal_qc' as ProductionQcOutcome,
+            notes: log.notes ? `${log.notes} (${cleanReason})` : cleanReason,
+            updatedAt: now,
+          });
+        }
+      }
+
+      // Jika SPK sudah sempat berstatus Selesai Cetak, balikkan penambahan stok barang jadi
+      if (wasCompleted && product) {
+        const nextStock = Math.max(0, Number((product.currentStock - order.targetQty).toFixed(2)));
+        batch.update(doc(db, 'masterItems', product.id), {
+          currentStock: nextStock,
+          updatedAt: now,
+        });
+        const revMovId = generateDocId('mov_qc');
+        batch.set(doc(db, 'inventoryMovements', revMovId), {
+          id: revMovId,
+          ownerId: user.uid,
+          itemId: product.id,
+          movementType: 'out',
+          quantity: order.targetQty,
+          referenceNo: order.spkNumber,
+          notes: `Gagal QC — reset stok hasil cetak ${order.spkNumber}`,
+          createdAt: now,
+        });
+      }
+
+      // Kembalikan status SO terkait jika sebelumnya ditandai selesai cetak
+      if (order.poId && posById[order.poId]) {
+        const linkedPo = posById[order.poId];
+        const simulatedOrders = orders.map((o) =>
+          o.id === order.id
+            ? { ...o, status: 'queued' as ProductionStatus, completedQty: 0 }
+            : o
+        );
+        const simulatedPo: CustomerPo = {
+          ...linkedPo,
+          printCompleted: false,
+          printCompletedAt: '',
+          printCompletedBy: '',
+        };
+        const autoStatus = computeAutoPoStatus(
+          simulatedPo,
+          deliveryOrders,
+          transactions,
+          purchasingOrders,
+          simulatedOrders
+        );
+        batch.update(doc(db, 'customerPos', linkedPo.id), {
+          printCompleted: false,
+          printCompletedAt: '',
+          printCompletedBy: '',
+          status: autoStatus.mappedPoStatus,
+          updatedAt: now,
+        });
+      }
+
+      try {
+        await batch.commit();
+        pushToast({
+          title: `Gagal QC — ${order.spkNumber} Di-reset`,
+          description:
+            'Progres output dikembalikan ke 0%. Riwayat kerja operator tetap tersimpan di Rekap Produksi untuk upah.',
+          variant: 'warning',
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, `productionOrders/${order.id}/failQc`);
+      }
+    },
+    [user, orders, productionLogs, itemsById, posById, deliveryOrders, transactions, purchasingOrders, pushToast]
+  );
+
+  const deleteProductionLog = useCallback(
+    async (logId: string) => {
+      if (!requireDeletePermission()) return;
+      try {
+        await deleteDoc(doc(db, 'productionLogs', logId));
+        pushToast({
+          title: 'Catatan Produksi Dihapus',
+          description: 'Entri riwayat produksi telah dihapus.',
+          variant: 'info',
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.DELETE, `productionLogs/${logId}`);
+      }
+    },
+    [requireDeletePermission, pushToast]
   );
 
   // --- Finance CRUD ---
@@ -4745,6 +5246,7 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
       deliveryOrders,
       movements,
       orders,
+      productionLogs,
       transactions,
       itemsById,
       partnersById,
@@ -4790,6 +5292,7 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
       createPurchasingOrder,
       createPurchasingOrdersBatch,
       updatePurchasingSubconStage,
+      updatePurchasingOrderPrice,
       receivePurchasingOrder,
       deletePurchasingOrder,
       createDeliveryOrder,
@@ -4805,6 +5308,10 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
       createProductionOrder,
       updateProductionProgress,
       completeProductionOrder,
+      recordOperatorProductionOutput,
+      recordManualProductionLog,
+      failProductionQc,
+      deleteProductionLog,
       createFinanceTransaction,
       toggleTransactionStatus,
       deleteFinanceTransaction,
@@ -4849,6 +5356,7 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
       deliveryOrders,
       movements,
       orders,
+      productionLogs,
       transactions,
       itemsById,
       partnersById,
@@ -4892,6 +5400,7 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
       createPurchasingOrder,
       createPurchasingOrdersBatch,
       updatePurchasingSubconStage,
+      updatePurchasingOrderPrice,
       receivePurchasingOrder,
       deletePurchasingOrder,
       createDeliveryOrder,
@@ -4907,6 +5416,10 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
       createProductionOrder,
       updateProductionProgress,
       completeProductionOrder,
+      recordOperatorProductionOutput,
+      recordManualProductionLog,
+      failProductionQc,
+      deleteProductionLog,
       createFinanceTransaction,
       toggleTransactionStatus,
       deleteFinanceTransaction,

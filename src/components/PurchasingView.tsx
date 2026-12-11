@@ -1,18 +1,15 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
-  ArrowRight,
   Boxes,
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
   ClipboardList,
+  Edit3,
   Lock,
   PackageCheck,
   Plus,
   Search,
   Send,
-  ShoppingCart,
   Trash2,
   Wrench,
   X,
@@ -62,6 +59,7 @@ export function PurchasingView({ createSignal }: PurchasingViewProps) {
     createPurchasingOrder,
     createPurchasingOrdersBatch,
     updatePurchasingSubconStage,
+    updatePurchasingOrderPrice,
     receivePurchasingOrder,
     deletePurchasingOrder,
     selectedMonth,
@@ -72,7 +70,19 @@ export function PurchasingView({ createSignal }: PurchasingViewProps) {
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'ordered' | 'received'>('ALL');
   const [typeFilter, setTypeFilter] = useState<'ALL' | PurchasingType>('ALL');
   const [modalOpen, setModalOpen] = useState(false);
-  const [soChecklistOpen, setSoChecklistOpen] = useState(true);
+
+  const [priceEditTarget, setPriceEditTarget] = useState<PurchasingOrder | null>(null);
+  const [priceEditUnitCost, setPriceEditUnitCost] = useState<string>('');
+  const [priceEditQty, setPriceEditQty] = useState<number>(1);
+  const [priceEditNotes, setPriceEditNotes] = useState<string>('');
+  const [savingPriceEdit, setSavingPriceEdit] = useState<boolean>(false);
+
+  const openPriceEdit = (pur: PurchasingOrder) => {
+    setPriceEditTarget(pur);
+    setPriceEditUnitCost(String(Number(pur.unitCost) || 0));
+    setPriceEditQty(Number(pur.qty) || 1);
+    setPriceEditNotes(pur.notes || '');
+  };
 
   const suppliers = useMemo(
     () => partners.filter((p) => p.partnerType === 'supplier'),
@@ -199,7 +209,6 @@ export function PurchasingView({ createSignal }: PurchasingViewProps) {
   });
 
   const [soItemRows, setSoItemRows] = useState<SoPurchaseRowState[]>([]);
-  const [bulkSupplierId, setBulkSupplierId] = useState('');
 
   const selectedMasterItem = form.itemId ? itemsById[form.itemId] : undefined;
   const systemPrice = selectedMasterItem ? Number(selectedMasterItem.unitCost) || 0 : 0;
@@ -247,13 +256,12 @@ export function PurchasingView({ createSignal }: PurchasingViewProps) {
     };
   }, [requiresSoSelection, selectedSoItemRows, itemsById, form.poId]);
 
-  const openNew = (presetPoId?: string, presetFocusIndex?: number) => {
-    const defaultPoId = presetPoId ?? (activeSalesOrders[0]?.id || '');
+  const openNew = () => {
+    const defaultPoId = activeSalesOrders[0]?.id || '';
     const targetPo = defaultPoId ? posById[defaultPoId] : undefined;
     const firstItem = items.find((i) => i.itemType === 'raw_material') || items[0];
     setItemCategoryFilter(firstItem?.kategori ? firstItem.kategori.trim().toUpperCase() : 'ALL');
     setItemJenisFilter(firstItem?.jenisProduk ? firstItem.jenisProduk.trim().toUpperCase() : 'ALL');
-    setBulkSupplierId('');
     setForm({
       purchNumber: `PUR-2026-${String(purchasingOrders.length + 25).padStart(3, '0')}`,
       purchaseType: 'job_order',
@@ -266,17 +274,7 @@ export function PurchasingView({ createSignal }: PurchasingViewProps) {
       orderDate: getTodayISO(),
       notes: '',
     });
-    const builtRows = buildSoItemRows(targetPo, '', presetFocusIndex === undefined);
-    if (presetFocusIndex !== undefined) {
-      setSoItemRows(
-        builtRows.map((row) => ({
-          ...row,
-          selected: row.poItemIndex === presetFocusIndex,
-        }))
-      );
-    } else {
-      setSoItemRows(builtRows);
-    }
+    setSoItemRows(buildSoItemRows(targetPo, '', true));
     setModalOpen(true);
   };
 
@@ -284,45 +282,6 @@ export function PurchasingView({ createSignal }: PurchasingViewProps) {
     if (createSignal > 0) openNew();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [createSignal]);
-
-  // Active SOs that need purchasing per item
-  const activeSosForPurchasingChecklist = useMemo(() => {
-    return activeSalesOrders
-      .filter((po) => po.orderType !== 'makloon_masuk' && po.requiresPurchasing !== false)
-      .map((po) => {
-        const itemStatuses = po.items.map((entry, idx) => {
-          const master = entry.itemId ? itemsById[entry.itemId] : undefined;
-          const matches = findExistingPurchasesForSoItem(po.id, idx, entry.itemId);
-          const allReceived = matches.length > 0 && matches.every((m) => m.status === 'received');
-          const orderedCount = matches.filter((m) => m.status === 'ordered').length;
-          return {
-            idx,
-            label: master
-              ? `${master.sku} — ${master.name}`
-              : entry.customItemName || `Item #${idx + 1}`,
-            qty: Number(entry.qty) || 0,
-            unit: master?.unit || 'Pcs',
-            matches,
-            status:
-              matches.length === 0
-                ? ('unpurchased' as const)
-                : allReceived
-                ? ('received' as const)
-                : ('ordered' as const),
-            orderedCount,
-          };
-        });
-        const purchasedItemsCount = itemStatuses.filter((s) => s.status !== 'unpurchased').length;
-        const receivedItemsCount = itemStatuses.filter((s) => s.status === 'received').length;
-        return {
-          po,
-          itemStatuses,
-          purchasedItemsCount,
-          receivedItemsCount,
-          totalItemsCount: itemStatuses.length,
-        };
-      });
-  }, [activeSalesOrders, itemsById, purchasingOrders]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -381,7 +340,7 @@ export function PurchasingView({ createSignal }: PurchasingViewProps) {
       {/* Audit HPP Breakdown by Purchasing Type */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
         <KpiCard
-          label="Belanja Bahan Baku (SO)"
+          label="Pembelian Bahan Baku (SO)"
           value={formatIDR(auditSummary.job_order.amount)}
           tone="indigo"
           icon={<ClipboardList className="w-4 h-4" />}
@@ -406,130 +365,6 @@ export function PurchasingView({ createSignal }: PurchasingViewProps) {
         />
       </div>
 
-      {/* Skema Belanja Per Item Sesuai SO */}
-      {activeSosForPurchasingChecklist.length > 0 && (
-        <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
-          <button
-            type="button"
-            onClick={() => setSoChecklistOpen((v) => !v)}
-            className="w-full px-4 py-3 flex items-center justify-between gap-3 bg-slate-50/80 hover:bg-slate-100/70 transition-colors cursor-pointer text-left"
-          >
-            <div className="flex items-center gap-2.5">
-              <div className="w-7 h-7 rounded-lg bg-indigo-50 text-indigo-600 border border-indigo-200 flex items-center justify-center shrink-0">
-                <ShoppingCart className="w-3.5 h-3.5" />
-              </div>
-              <div>
-                <div className="text-xs font-bold text-slate-900">
-                  Skema Belanja Per Item Barang Sesuai SO ({activeSosForPurchasingChecklist.length} SO Aktif)
-                </div>
-                <div className="text-[11px] text-slate-500">
-                  Pantau &amp; eksekusi pembelian per item barang langsung berdasarkan rincian item di Sales Order
-                </div>
-              </div>
-            </div>
-            {soChecklistOpen ? (
-              <ChevronUp className="w-4 h-4 text-slate-500 shrink-0" />
-            ) : (
-              <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" />
-            )}
-          </button>
-
-          {soChecklistOpen && (
-            <div className="p-4 grid grid-cols-1 lg:grid-cols-2 gap-3 border-t border-slate-200">
-              {activeSosForPurchasingChecklist.map(
-                ({ po, itemStatuses, purchasedItemsCount, receivedItemsCount, totalItemsCount }) => {
-                  const cust = partnersById[po.customerId];
-                  const hasUnpurchased = purchasedItemsCount < totalItemsCount;
-                  return (
-                    <div
-                      key={po.id}
-                      className="rounded-xl border border-slate-200 bg-slate-50/50 p-3 space-y-2.5"
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="font-mono font-bold text-xs text-slate-900">
-                              {po.poNumber}
-                            </span>
-                            <span
-                              className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                                receivedItemsCount === totalItemsCount && totalItemsCount > 0
-                                  ? 'bg-emerald-100 text-emerald-700'
-                                  : purchasedItemsCount > 0
-                                  ? 'bg-blue-100 text-blue-700'
-                                  : 'bg-amber-100 text-amber-800'
-                              }`}
-                            >
-                              {receivedItemsCount}/{totalItemsCount} Tiba · {purchasedItemsCount}/{totalItemsCount} Dipesan
-                            </span>
-                          </div>
-                          <div className="text-[11px] text-slate-600 truncate mt-0.5">
-                            {po.brandName}
-                            {cust ? ` · ${cust.name}` : ''}
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => openNew(po.id)}
-                          className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold shrink-0 cursor-pointer ${
-                            hasUnpurchased
-                              ? 'bg-indigo-600 text-white hover:bg-indigo-700'
-                              : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
-                          }`}
-                        >
-                          <Plus className="w-3 h-3" />
-                          {hasUnpurchased ? 'Belanja Item SO' : 'Tambah Belanja'}
-                        </button>
-                      </div>
-
-                      <div className="divide-y divide-slate-200/70 bg-white rounded-lg border border-slate-200/80 px-2.5">
-                        {itemStatuses.map((st) => (
-                          <div
-                            key={`${po.id}-so-item-${st.idx}`}
-                            className="py-2 flex items-center justify-between gap-2 text-[11px]"
-                          >
-                            <div className="min-w-0 flex-1">
-                              <div className="font-semibold text-slate-900 truncate">
-                                #{st.idx + 1} · {st.label}
-                              </div>
-                              <div className="text-[10px] text-slate-500 font-mono tabular-nums">
-                                Qty SO: {formatNumber(st.qty)} {st.unit}
-                                {st.matches.length > 0 &&
-                                  ` · ${st.matches.map((m) => m.purchNumber).join(', ')}`}
-                              </div>
-                            </div>
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              {st.status === 'received' ? (
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-bold">
-                                  <CheckCircle2 className="w-3 h-3" />
-                                  Sudah Tiba
-                                </span>
-                              ) : st.status === 'ordered' ? (
-                                <span className="px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-semibold">
-                                  Dipesan ({st.orderedCount})
-                                </span>
-                              ) : (
-                                <button
-                                  type="button"
-                                  onClick={() => openNew(po.id, st.idx)}
-                                  className="px-2 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-700 hover:bg-indigo-100 text-[10px] font-bold cursor-pointer"
-                                >
-                                  + Belanja Item
-                                </button>
-                              )}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  );
-                }
-              )}
-            </div>
-          )}
-        </div>
-      )}
-
       <div className="bg-white border border-slate-200 rounded-2xl p-4 flex flex-col lg:flex-row items-stretch lg:items-center gap-3">
         <div className="relative flex-1">
           <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -548,14 +383,14 @@ export function PurchasingView({ createSignal }: PurchasingViewProps) {
             className="px-3.5 py-2 bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-700"
           >
             <option value="ALL">Semua Tipe Pembelian</option>
-            <option value="job_order">Belanja Bahan Baku (Per Item SO)</option>
+            <option value="job_order">Pembelian Bahan Baku (Per Item SO)</option>
             <option value="makloon_jasa_subkon">
-              Tarif Makloon - Barang Kita yang Beli (Jasa Subkon)
+              Tarif Makloon — Pembelian Bahan Perusahaan (Jasa Subkon)
             </option>
             <option value="makloon_terima_jadi">
-              Tarif Makloon - Barang Vendor yang Beli (Subkon Terima Jadi)
+              Tarif Makloon — Pembelian Bahan Vendor (Subkon Terima Jadi)
             </option>
-            <option value="general_stock">Belanja Stok Bahan Baku / Produksi Umum</option>
+            <option value="general_stock">Pembelian Stok Bahan Baku / Produksi Umum</option>
           </select>
           <select
             value={statusFilter}
@@ -586,17 +421,23 @@ export function PurchasingView({ createSignal }: PurchasingViewProps) {
       ) : (
         <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
+            <table className="w-full min-w-max text-left text-[11px] border-collapse">
               <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
                 <tr>
-                  <th className="px-4 py-3 font-semibold">No. Purchasing &amp; Tanggal</th>
-                  <th className="px-4 py-3 font-semibold">Tipe Pembelian &amp; Ref SO</th>
-                  <th className="px-4 py-3 font-semibold">Supplier (Live Master)</th>
-                  <th className="px-4 py-3 font-semibold">Item Barang (Sesuai SO)</th>
-                  <th className="px-4 py-3 font-semibold text-right">Qty</th>
-                  <th className="px-4 py-3 font-semibold text-right">Total Pembelian</th>
-                  <th className="px-4 py-3 font-semibold">Status</th>
-                  <th className="px-4 py-3 font-semibold text-right">Aksi</th>
+                  <th className="px-3 py-2.5 font-semibold whitespace-nowrap">No. Purchasing</th>
+                  <th className="px-3 py-2.5 font-semibold whitespace-nowrap">Tanggal</th>
+                  <th className="px-3 py-2.5 font-semibold whitespace-nowrap">Tipe Pembelian</th>
+                  <th className="px-3 py-2.5 font-semibold whitespace-nowrap">No. SO / PO</th>
+                  <th className="px-3 py-2.5 font-semibold whitespace-nowrap">Supplier</th>
+                  <th className="px-3 py-2.5 font-semibold whitespace-nowrap">Item Barang (Sesuai SO)</th>
+                  <th className="px-3 py-2.5 font-semibold text-right whitespace-nowrap">Qty</th>
+                  <th className="px-3 py-2.5 font-semibold text-right whitespace-nowrap">Harga Sistem</th>
+                  <th className="px-3 py-2.5 font-semibold text-right whitespace-nowrap">Harga Beli</th>
+                  <th className="px-3 py-2.5 font-semibold text-right whitespace-nowrap">Selisih</th>
+                  <th className="px-3 py-2.5 font-semibold text-right whitespace-nowrap">Total Pembelian</th>
+                  <th className="px-3 py-2.5 font-semibold whitespace-nowrap">Catatan</th>
+                  <th className="px-3 py-2.5 font-semibold whitespace-nowrap">Status</th>
+                  <th className="px-3 py-2.5 font-semibold text-right whitespace-nowrap">Aksi</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -614,121 +455,126 @@ export function PurchasingView({ createSignal }: PurchasingViewProps) {
                       ? 'received_from_vendor'
                       : pur.subconStage || 'pending_dispatch';
                   const displayItemName = item?.name || pur.itemName || pur.itemId;
+                  const rowSystemPrice = item ? Number(item.unitCost) || 0 : 0;
+                  const rowBuyPrice = Number(pur.unitCost) || 0;
+                  const rowDiff = rowSystemPrice > 0 ? rowBuyPrice - rowSystemPrice : 0;
 
                   return (
-                    <tr key={pur.id} className="hover:bg-slate-50/80 align-top">
-                      <td className="px-4 py-3 whitespace-nowrap">
-                        <div className="font-mono font-bold text-slate-900">
-                          {pur.purchNumber}
-                        </div>
-                        <div className="text-slate-500">{formatDateID(pur.orderDate)}</div>
+                    <tr key={pur.id} className="hover:bg-slate-50/80 align-middle">
+                      <td className="px-3 py-2.5 whitespace-nowrap font-mono font-bold text-slate-900">
+                        {pur.purchNumber}
                       </td>
-                      <td className="px-4 py-3 whitespace-nowrap">
+                      <td className="px-3 py-2.5 whitespace-nowrap font-mono text-slate-600">
+                        {formatDateID(pur.orderDate)}
+                      </td>
+                      <td className="px-3 py-2.5 whitespace-nowrap">
                         {isJobOrder && (
-                          <div className="space-y-1">
-                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-800 text-[11px] font-bold">
-                              <ClipboardList className="w-3 h-3" />
-                              Belanja Bahan Baku (Per Item SO)
-                            </span>
-                            <div className="text-[10px] font-mono text-indigo-700 font-semibold">
-                              SO: {displaySoNo}
-                              {pur.poItemIndex !== undefined ? ` · Item #${pur.poItemIndex + 1}` : ''}
-                              {' · HPP SO'}
-                            </div>
-                          </div>
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-50 border border-indigo-200 text-indigo-800 text-[10px] font-bold whitespace-nowrap">
+                            <ClipboardList className="w-3 h-3 shrink-0" />
+                            Pembelian Bahan Baku (Per Item SO)
+                          </span>
                         )}
 
                         {isJasaSubkon && (
-                          <div className="space-y-1">
-                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-purple-50 border border-purple-200 text-purple-800 text-[11px] font-bold">
-                              <Wrench className="w-3 h-3" />
-                              Makloon · Jasa Subkon (Barang Kita)
-                            </span>
-                            <div className="text-[10px] font-mono text-purple-700 font-semibold">
-                              SO: {displaySoNo}
-                              {pur.poItemIndex !== undefined ? ` · Item #${pur.poItemIndex + 1}` : ''}
-                              {' · HPP Subkon'}
-                            </div>
-                          </div>
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-purple-50 border border-purple-200 text-purple-800 text-[10px] font-bold whitespace-nowrap">
+                            <Wrench className="w-3 h-3 shrink-0" />
+                            Makloon · Jasa Subkon (Bahan Perusahaan)
+                          </span>
                         )}
 
                         {isTerimaJadi && (
-                          <div className="space-y-1">
-                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-300 text-amber-900 text-[11px] font-bold">
-                              <PackageCheck className="w-3 h-3" />
-                              Makloon · Subkon Terima Jadi (Vendor)
-                            </span>
-                            <div className="text-[10px] font-mono text-amber-800 font-semibold">
-                              SO: {displaySoNo}
-                              {pur.poItemIndex !== undefined ? ` · Item #${pur.poItemIndex + 1}` : ''}
-                              {' · HPP Subkon'}
-                            </div>
-                          </div>
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 border border-amber-300 text-amber-900 text-[10px] font-bold whitespace-nowrap">
+                            <PackageCheck className="w-3 h-3 shrink-0" />
+                            Makloon · Subkon Terima Jadi (Vendor)
+                          </span>
                         )}
 
                         {pType === 'general_stock' && (
-                          <div className="space-y-1">
-                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-200 text-slate-700 text-[11px] font-semibold">
-                              <Boxes className="w-3 h-3" />
-                              Stok Umum / Produksi
-                            </span>
-                            <div className="text-[10px] text-slate-500">
-                              {pur.status === 'received'
-                                ? 'Saldo Stok Umum Inventory (+)'
-                                : 'Alokasi Stok Gudang Umum'}
-                            </div>
-                          </div>
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-slate-700 text-[10px] font-semibold whitespace-nowrap">
+                            <Boxes className="w-3 h-3 shrink-0" />
+                            Stok Umum / Produksi
+                          </span>
                         )}
                       </td>
-                      <td className="px-4 py-3 font-semibold text-slate-900">
+                      <td className="px-3 py-2.5 whitespace-nowrap font-mono font-semibold text-slate-700">
+                        {pType === 'general_stock' ? (
+                          <span className="text-slate-400">Stok Umum</span>
+                        ) : (
+                          <>
+                            {displaySoNo}
+                            {pur.poItemIndex !== undefined ? ` (#${pur.poItemIndex + 1})` : ''}
+                          </>
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5 whitespace-nowrap font-semibold text-slate-900">
                         {supp ? supp.name : pur.supplierId}
                       </td>
-                      <td className="px-4 py-3">
-                        <div className="font-semibold text-slate-900">
-                          {pur.poItemIndex !== undefined && (
-                            <span className="mr-1.5 px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-mono text-[10px]">
-                              #{pur.poItemIndex + 1}
-                            </span>
-                          )}
-                          {displayItemName}
-                        </div>
-                        <div className="text-slate-500 truncate max-w-xs">
-                          {pur.notes || '-'}
-                        </div>
+                      <td className="px-3 py-2.5 whitespace-nowrap font-semibold text-slate-900">
+                        {pur.poItemIndex !== undefined && (
+                          <span className="mr-1.5 px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-mono text-[10px]">
+                            #{pur.poItemIndex + 1}
+                          </span>
+                        )}
+                        {displayItemName}
                       </td>
-                      <td className="px-4 py-3 text-right font-mono tabular-nums font-semibold">
+                      <td className="px-3 py-2.5 text-right font-mono tabular-nums font-semibold whitespace-nowrap">
                         {formatNumber(pur.qty)} {item?.unit || 'Pcs'}
                       </td>
-                      <td className="px-4 py-3 text-right font-mono tabular-nums font-bold text-slate-900">
+                      <td className="px-3 py-2.5 text-right font-mono tabular-nums text-slate-600 whitespace-nowrap">
+                        {rowSystemPrice > 0 ? formatIDR(rowSystemPrice) : '-'}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono tabular-nums whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => openPriceEdit(pur)}
+                          title="Klik untuk perbarui harga beli final"
+                          className="inline-flex items-center gap-1 font-semibold text-slate-900 hover:text-blue-700 cursor-pointer whitespace-nowrap"
+                        >
+                          <span>{formatIDR(rowBuyPrice)}</span>
+                          <Edit3 className="w-3 h-3 text-slate-400" />
+                        </button>
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono tabular-nums whitespace-nowrap">
+                        {rowSystemPrice <= 0 ? (
+                          <span className="text-slate-400">-</span>
+                        ) : rowDiff === 0 ? (
+                          <span className="text-slate-500 font-medium">Sesuai</span>
+                        ) : rowDiff > 0 ? (
+                          <span className="text-rose-600 font-semibold">
+                            +{formatIDR(rowDiff)}
+                          </span>
+                        ) : (
+                          <span className="text-emerald-700 font-semibold">
+                            -{formatIDR(Math.abs(rowDiff))}
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono tabular-nums font-bold text-slate-900 whitespace-nowrap">
                         {formatIDR(pur.totalAmount)}
                       </td>
-                      <td className="px-4 py-3 whitespace-nowrap">
+                      <td className="px-3 py-2.5 whitespace-nowrap text-slate-500">
+                        {pur.notes || '-'}
+                      </td>
+                      <td className="px-3 py-2.5 whitespace-nowrap">
                         {isJasaSubkon ? (
-                          <div className="space-y-1">
-                            {stage === 'received_from_vendor' ? (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-bold">
-                                <CheckCircle2 className="w-3.5 h-3.5" />
-                                Barang Jadi Diterima dari Vendor
-                              </span>
-                            ) : stage === 'sent_to_vendor' ? (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-blue-50 border border-blue-200 text-blue-800 text-[11px] font-bold">
-                                <Send className="w-3 h-3" />
-                                Bahan Dikirim ke Vendor
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-semibold">
-                                Menunggu Kirim Bahan ke Vendor
-                              </span>
-                            )}
-                            <div className="flex items-center gap-1 text-[10px] text-slate-500">
-                              <span>Bahan Dikirim ke Vendor</span>
-                              <ArrowRight className="w-2.5 h-2.5" />
-                              <span>Barang Jadi Diterima dari Vendor</span>
-                            </div>
-                          </div>
+                          stage === 'received_from_vendor' ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-bold whitespace-nowrap">
+                              <CheckCircle2 className="w-3 h-3 shrink-0" />
+                              Barang Jadi Diterima dari Vendor
+                            </span>
+                          ) : stage === 'sent_to_vendor' ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-blue-50 border border-blue-200 text-blue-800 text-[10px] font-bold whitespace-nowrap">
+                              <Send className="w-3 h-3 shrink-0" />
+                              Titipan Makloon · Bahan di Vendor
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-semibold whitespace-nowrap">
+                              Titipan Makloon · Menunggu Kirim Bahan
+                            </span>
+                          )
                         ) : pur.status === 'received' ? (
-                          <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold">
-                            <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold whitespace-nowrap">
+                            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                             {isTerimaJadi
                               ? 'Barang Jadi Diterima dari Vendor'
                               : isJobOrder
@@ -736,19 +582,31 @@ export function PurchasingView({ createSignal }: PurchasingViewProps) {
                               : 'Diterima Stok Umum'}
                           </span>
                         ) : (
-                          <span className="text-amber-700 font-semibold">Dalam Pemesanan</span>
+                          <span className="text-amber-700 font-semibold whitespace-nowrap">
+                            Dalam Pemesanan
+                          </span>
                         )}
                       </td>
-                      <td className="px-4 py-3 text-right whitespace-nowrap">
+                      <td className="px-3 py-2.5 text-right whitespace-nowrap">
                         {isJasaSubkon && pur.status === 'ordered' && stage === 'pending_dispatch' && (
-                          <button
-                            type="button"
-                            onClick={() => updatePurchasingSubconStage(pur.id, 'sent_to_vendor')}
-                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-blue-600 text-white font-semibold hover:bg-blue-700 mr-1.5 cursor-pointer"
-                          >
-                            <Send className="w-3.5 h-3.5" />
-                            Bahan Dikirim ke Vendor
-                          </button>
+                          <div className="inline-flex items-center gap-1.5 mr-1.5">
+                            <button
+                              type="button"
+                              onClick={() => updatePurchasingSubconStage(pur.id, 'sent_to_vendor')}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-600 text-white text-[10px] font-semibold hover:bg-blue-700 cursor-pointer whitespace-nowrap"
+                            >
+                              <Send className="w-3 h-3 shrink-0" />
+                              Kirim Titipan Makloon
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => receivePurchasingOrder(pur.id)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[10px] font-semibold hover:bg-emerald-700 cursor-pointer whitespace-nowrap"
+                            >
+                              <PackageCheck className="w-3 h-3 shrink-0" />
+                              Konfirmasi Barang Tiba
+                            </button>
+                          </div>
                         )}
                         {isJasaSubkon && pur.status === 'ordered' && stage === 'sent_to_vendor' && (
                           <button
@@ -756,19 +614,19 @@ export function PurchasingView({ createSignal }: PurchasingViewProps) {
                             onClick={() =>
                               updatePurchasingSubconStage(pur.id, 'received_from_vendor')
                             }
-                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 text-white font-semibold hover:bg-emerald-700 mr-1.5 cursor-pointer"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[10px] font-semibold hover:bg-emerald-700 mr-1.5 cursor-pointer whitespace-nowrap"
                           >
-                            <PackageCheck className="w-3.5 h-3.5" />
-                            Barang Jadi Diterima dari Vendor
+                            <PackageCheck className="w-3 h-3 shrink-0" />
+                            Konfirmasi Barang Tiba
                           </button>
                         )}
                         {!isJasaSubkon && pur.status === 'ordered' && (
                           <button
                             type="button"
                             onClick={() => receivePurchasingOrder(pur.id)}
-                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 text-white font-semibold hover:bg-emerald-700 mr-1.5 cursor-pointer"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[10px] font-semibold hover:bg-emerald-700 mr-1.5 cursor-pointer whitespace-nowrap"
                           >
-                            <PackageCheck className="w-3.5 h-3.5" />
+                            <PackageCheck className="w-3 h-3 shrink-0" />
                             {isTerimaJadi
                               ? 'Konfirmasi Barang Jadi Diterima'
                               : isJobOrder
@@ -778,10 +636,19 @@ export function PurchasingView({ createSignal }: PurchasingViewProps) {
                         )}
                         <button
                           type="button"
-                          onClick={() => deletePurchasingOrder(pur.id)}
-                          className="p-1.5 rounded-lg text-slate-400 hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
+                          onClick={() => openPriceEdit(pur)}
+                          title="Edit Harga Beli Final"
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-100 text-[10px] font-semibold mr-1 cursor-pointer align-middle whitespace-nowrap"
                         >
-                          <Trash2 className="w-4 h-4" />
+                          <Edit3 className="w-3 h-3 shrink-0" />
+                          Harga Final
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => deletePurchasingOrder(pur.id)}
+                          className="p-1.5 rounded-lg text-slate-400 hover:bg-rose-50 hover:text-rose-600 cursor-pointer align-middle"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
                         </button>
                       </td>
                     </tr>
@@ -797,14 +664,9 @@ export function PurchasingView({ createSignal }: PurchasingViewProps) {
         <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
           <div className="bg-white border border-slate-200 rounded-2xl max-w-4xl w-full max-h-[92vh] overflow-y-auto p-6">
             <div className="flex items-center justify-between mb-4">
-              <div>
-                <h3 className="text-base font-bold text-slate-900">
-                  Input Purchasing Baru (Skema Belanja Per Item Barang SO)
-                </h3>
-                <p className="text-[11px] text-slate-500 mt-0.5">
-                  Pilih Nomor SO untuk mengisi belanja per item barang secara terpisah maupun sekaligus.
-                </p>
-              </div>
+              <h3 className="text-base font-bold text-slate-900">
+                Input Purchasing Baru
+              </h3>
               <button
                 type="button"
                 onClick={() => setModalOpen(false)}
@@ -889,19 +751,19 @@ export function PurchasingView({ createSignal }: PurchasingViewProps) {
                         poId: nextPoId,
                       });
                       if (needsSo && nextPoId) {
-                        setSoItemRows(buildSoItemRows(posById[nextPoId], bulkSupplierId, true));
+                        setSoItemRows(buildSoItemRows(posById[nextPoId], '', true));
                       }
                     }}
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white text-xs font-semibold text-slate-900"
                   >
-                    <option value="job_order">Belanja Bahan Baku (Per Item SO)</option>
+                    <option value="job_order">Pembelian Bahan Baku (Per Item SO)</option>
                     <option value="makloon_jasa_subkon">
-                      Tarif Makloon - Barang Kita yang Beli (Jasa Subkon)
+                      Tarif Makloon — Pembelian Bahan Perusahaan (Jasa Subkon)
                     </option>
                     <option value="makloon_terima_jadi">
-                      Tarif Makloon - Barang Vendor yang Beli (Subkon Terima Jadi)
+                      Tarif Makloon — Pembelian Bahan Vendor (Subkon Terima Jadi)
                     </option>
-                    <option value="general_stock">Belanja Stok Bahan Baku / Produksi Umum</option>
+                    <option value="general_stock">Pembelian Stok Bahan Baku / Produksi Umum</option>
                   </select>
                 </div>
 
@@ -936,19 +798,16 @@ export function PurchasingView({ createSignal }: PurchasingViewProps) {
                             const nextPoId = e.target.value;
                             setForm({ ...form, poId: nextPoId });
                             setSoItemRows(
-                              buildSoItemRows(posById[nextPoId], bulkSupplierId, true)
+                              buildSoItemRows(posById[nextPoId], '', true)
                             );
                           }}
                           className="w-full px-3 py-2 border border-indigo-200 rounded-lg bg-white text-slate-900 font-medium"
                         >
-                          <option value="">-- Pilih Nomor SO / PO Konsumen Aktif --</option>
+                          <option value="">-- Pilih Nomor SO --</option>
                           {activeSalesOrders.map((po) => (
                             <option key={po.id} value={po.id}>
-                              {po.poNumber} — {po.brandName || partnersById[po.customerId]?.name || ''} (
-                              {po.items.length} Item · {formatIDR(po.totalAmount)})
-                              {po.orderType === 'makloon_masuk'
-                                ? ' [Makloon Masuk]'
-                                : ''}
+                              {po.poNumber}
+                              {po.brandName ? ` — ${po.brandName}` : ''}
                             </option>
                           ))}
                         </select>
@@ -967,50 +826,6 @@ export function PurchasingView({ createSignal }: PurchasingViewProps) {
                         />
                       </div>
                     </div>
-
-                    {form.purchaseType === 'job_order' &&
-                      selectedLinkedPo?.orderType === 'makloon_masuk' && (
-                        <div className="bg-teal-50 border border-teal-300 rounded-lg px-2.5 py-1.5 text-[11px] text-teal-900 font-medium">
-                          Catatan: SO {selectedLinkedPo.poNumber} bertipe{' '}
-                          <strong>Makloon Masuk (Barang Konsumen)</strong> yang umumnya tidak
-                          memerlukan Purchasing bahan baku.
-                        </div>
-                      )}
-
-                    {/* Terapkan Supplier ke Semua Item Terpilih */}
-                    {soItemRows.length > 0 && (
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-2 border-t border-indigo-200/80">
-                        <div className="text-[11px] font-semibold text-indigo-950">
-                          Terapkan Supplier ke Semua Item Terpilih (Opsional — bisa berbeda tiap item):
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <select
-                            value={bulkSupplierId}
-                            onChange={(e) => {
-                              const nextSupp = e.target.value;
-                              setBulkSupplierId(nextSupp);
-                              if (nextSupp) {
-                                setSoItemRows((prev) =>
-                                  prev.map((row) =>
-                                    row.selected || !row.supplierId
-                                      ? { ...row, supplierId: nextSupp }
-                                      : row
-                                  )
-                                );
-                              }
-                            }}
-                            className="px-2.5 py-1.5 border border-indigo-200 rounded-lg bg-white text-[11px] font-medium text-slate-800"
-                          >
-                            <option value="">-- Pilih Supplier Sekaligus --</option>
-                            {suppliers.map((s) => (
-                              <option key={s.id} value={s.id}>
-                                {s.code} — {s.name}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                      </div>
-                    )}
                   </div>
 
                   {/* Daftar Item Barang Sesuai SO (Input Per Item) */}
@@ -1046,7 +861,7 @@ export function PurchasingView({ createSignal }: PurchasingViewProps) {
 
                     {soItemRows.length === 0 ? (
                       <div className="bg-slate-50 border border-slate-200 rounded-xl p-6 text-center text-slate-500">
-                        Pilih Nomor SO aktif di atas untuk menampilkan daftar item barang yang harus dibeli.
+                        Pilih Nomor SO pada kolom di atas untuk menampilkan daftar item barang.
                       </div>
                     ) : (
                       <div className="space-y-2.5">
@@ -1092,12 +907,6 @@ export function PurchasingView({ createSignal }: PurchasingViewProps) {
                                     <div className="font-bold text-slate-900 truncate">
                                       Item #{row.poItemIndex + 1}: {row.soItemLabel}
                                     </div>
-                                    <div className="text-[10px] text-slate-500">
-                                      {row.soCategoryLabel} · Qty SO:{' '}
-                                      <span className="font-mono font-semibold text-slate-700">
-                                        {formatNumber(row.soQty)} {row.soUnit}
-                                      </span>
-                                    </div>
                                   </div>
                                 </label>
 
@@ -1115,7 +924,7 @@ export function PurchasingView({ createSignal }: PurchasingViewProps) {
                                     )
                                   ) : (
                                     <span className="px-2 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-700 text-[10px] font-bold">
-                                      Belum Belanja
+                                      Belum Dipesan
                                     </span>
                                   )}
                                 </div>
@@ -1233,7 +1042,7 @@ export function PurchasingView({ createSignal }: PurchasingViewProps) {
                                             buyPrice: e.target.value,
                                           })
                                         }
-                                        placeholder="Isi harga..."
+                                        placeholder="Masukkan harga beli"
                                         className={`w-full px-2.5 py-1.5 border rounded-lg font-mono ${
                                           rowOverPrice
                                             ? 'border-rose-400 bg-rose-50 text-rose-900'
@@ -1257,7 +1066,7 @@ export function PurchasingView({ createSignal }: PurchasingViewProps) {
                                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                                       <div>
                                         <label className="block font-semibold text-purple-900 mb-1">
-                                          Tahap Kirim Bahan ke Vendor
+                                          Status Titipan Makloon (Bahan ke Vendor)
                                         </label>
                                         <select
                                           value={row.subconStage}
@@ -1269,10 +1078,10 @@ export function PurchasingView({ createSignal }: PurchasingViewProps) {
                                           className="w-full px-2.5 py-1.5 border border-purple-200 rounded-lg bg-purple-50/40 text-purple-950 font-semibold"
                                         >
                                           <option value="pending_dispatch">
-                                            Menunggu Kirim Bahan ke Vendor
+                                            Menunggu Kirim Bahan Titipan ke Vendor
                                           </option>
                                           <option value="sent_to_vendor">
-                                            Bahan Dikirim ke Vendor
+                                            Bahan Titipan Dikirim ke Vendor
                                           </option>
                                         </select>
                                       </div>
@@ -1285,7 +1094,7 @@ export function PurchasingView({ createSignal }: PurchasingViewProps) {
                                           onChange={(e) =>
                                             updateSoRow(row.poItemIndex, { notes: e.target.value })
                                           }
-                                          placeholder="Keterangan spesifik item ini"
+                                          placeholder="Keterangan item"
                                           className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg"
                                         />
                                       </div>
@@ -1299,7 +1108,7 @@ export function PurchasingView({ createSignal }: PurchasingViewProps) {
                                         onChange={(e) =>
                                           updateSoRow(row.poItemIndex, { notes: e.target.value })
                                         }
-                                        placeholder="Catatan item (jadwal datang / spesifikasi bahan)"
+                                        placeholder="Catatan item (jadwal pengiriman / spesifikasi bahan)"
                                         className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg text-[11px]"
                                       />
                                     </div>
@@ -1313,7 +1122,7 @@ export function PurchasingView({ createSignal }: PurchasingViewProps) {
                                       <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
                                       <span>
                                         <strong>Harga Beli melebihi Harga Sistem</strong> (
-                                        {formatIDR(rowSystemPrice)}). Update harga di Master Produk
+                                        {formatIDR(rowSystemPrice)}). Perbarui harga di Master Produk
                                         terlebih dahulu.
                                       </span>
                                     </div>
@@ -1329,19 +1138,19 @@ export function PurchasingView({ createSignal }: PurchasingViewProps) {
 
                   <div>
                     <label className="block font-semibold text-slate-700 mb-1">
-                      Catatan Umum (Berlaku jika catatan item dikosongkan)
+                      Catatan Umum (Berlaku apabila catatan item dikosongkan)
                     </label>
                     <input
                       value={form.notes}
                       onChange={(e) => setForm({ ...form, notes: e.target.value })}
-                      placeholder="Jadwal kedatangan truk / keterangan gudang"
+                      placeholder="Jadwal pengiriman atau keterangan gudang"
                       className="w-full px-3 py-2 border border-slate-200 rounded-lg"
                     />
                   </div>
 
                   <div className="bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 flex items-center justify-between">
                     <span className="font-semibold text-slate-700">
-                      Total Belanja ({selectedSoItemRows.length} Item Terpilih)
+                      Total Pembelian ({selectedSoItemRows.length} Item Terpilih)
                     </span>
                     <span className="font-mono font-bold text-sm text-slate-900">
                       {formatIDR(soBatchValidation.totalAmount)}
@@ -1534,7 +1343,7 @@ export function PurchasingView({ createSignal }: PurchasingViewProps) {
                         required
                         value={form.buyPrice}
                         onChange={(e) => setForm({ ...form, buyPrice: e.target.value })}
-                        placeholder="Isi manual..."
+                        placeholder="Masukkan harga beli"
                         className={`w-full px-3 py-2 border rounded-lg font-mono ${
                           isOverSystemPrice
                             ? 'border-rose-400 bg-rose-50/50 text-rose-900'
@@ -1552,7 +1361,7 @@ export function PurchasingView({ createSignal }: PurchasingViewProps) {
                       <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
                       <div className="space-y-0.5">
                         <div className="font-bold text-xs tracking-wide text-rose-900">
-                          SEGERA UPDATE HARGA TERLEBIH DAHULU DI MASTER PRODUK
+                          Perbarui Harga di Master Produk Terlebih Dahulu
                         </div>
                         <div className="text-[11px] text-rose-700">
                           Harga Beli ({formatIDR(buyPriceNum)}) melebihi Harga Sistem (
@@ -1574,7 +1383,7 @@ export function PurchasingView({ createSignal }: PurchasingViewProps) {
                     <input
                       value={form.notes}
                       onChange={(e) => setForm({ ...form, notes: e.target.value })}
-                      placeholder="Jadwal kedatangan truk / keterangan gudang"
+                      placeholder="Jadwal pengiriman atau keterangan gudang"
                       className="w-full px-3 py-2 border border-slate-200 rounded-lg"
                     />
                   </div>
@@ -1607,6 +1416,216 @@ export function PurchasingView({ createSignal }: PurchasingViewProps) {
           </div>
         </div>
       )}
+
+      {priceEditTarget && (() => {
+        const targetItem = priceEditTarget.itemId ? itemsById[priceEditTarget.itemId] : undefined;
+        const targetSystemPrice = targetItem ? Number(targetItem.unitCost) || 0 : 0;
+        const targetSupplier = partnersById[priceEditTarget.supplierId];
+        const targetLinkedPo = priceEditTarget.poId ? posById[priceEditTarget.poId] : undefined;
+        const canEditQty = !(
+          priceEditTarget.status === 'received' && priceEditTarget.purchaseType === 'general_stock'
+        );
+        const parsedFinalPrice = Math.max(0, Number(priceEditUnitCost) || 0);
+        const parsedQty = canEditQty
+          ? Math.max(1, Number(priceEditQty) || 1)
+          : Math.max(1, Number(priceEditTarget.qty) || 1);
+        const nextTotal = parsedQty * parsedFinalPrice;
+        const prevTotal = Number(priceEditTarget.totalAmount) || 0;
+        const diffFromSystem = targetSystemPrice > 0 ? parsedFinalPrice - targetSystemPrice : 0;
+        const isOverSystem = targetSystemPrice > 0 && parsedFinalPrice > targetSystemPrice;
+
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
+            <div className="bg-white border border-slate-200 rounded-2xl max-w-lg w-full p-6">
+              <div className="flex items-center justify-between mb-4">
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">
+                    Update Harga Beli Final
+                  </h3>
+                  <p className="text-[11px] text-slate-500 mt-0.5 font-mono">
+                    {priceEditTarget.purchNumber} · {formatDateID(priceEditTarget.orderDate)}
+                    {targetLinkedPo ? ` · SO ${targetLinkedPo.poNumber}` : ''}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPriceEditTarget(null)}
+                  className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <form
+                className="space-y-3.5 text-xs"
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (priceEditUnitCost.trim() === '' || savingPriceEdit) return;
+                  setSavingPriceEdit(true);
+                  try {
+                    await updatePurchasingOrderPrice(priceEditTarget.id, {
+                      unitCost: parsedFinalPrice,
+                      ...(canEditQty ? { qty: parsedQty } : {}),
+                      notes: priceEditNotes,
+                    });
+                    setPriceEditTarget(null);
+                  } finally {
+                    setSavingPriceEdit(false);
+                  }
+                }}
+              >
+                <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-500">Item Barang</span>
+                    <span className="font-semibold text-slate-900">
+                      {targetItem?.name || priceEditTarget.itemName || priceEditTarget.itemId}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-500">Supplier</span>
+                    <span className="font-semibold text-slate-800">
+                      {targetSupplier?.name || priceEditTarget.supplierId}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between pt-1 border-t border-slate-200">
+                    <span className="text-slate-500">Harga Sistem (Master)</span>
+                    <span className="font-mono font-bold text-slate-900">
+                      {targetSystemPrice > 0 ? formatIDR(targetSystemPrice) : 'Belum diset'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-500">Harga Sebelumnya</span>
+                    <span className="font-mono font-semibold text-slate-700">
+                      {formatIDR(priceEditTarget.unitCost)}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Qty ({targetItem?.unit || 'Pcs'})
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      disabled={!canEditQty}
+                      value={parsedQty}
+                      onChange={(e) => setPriceEditQty(Number(e.target.value) || 1)}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-lg font-mono disabled:bg-slate-100 disabled:text-slate-500"
+                    />
+                    {!canEditQty && (
+                      <p className="text-[10px] text-slate-500 mt-1">
+                        Qty terkunci karena stok umum sudah diterima.
+                      </p>
+                    )}
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Harga Beli Final / Unit (Rp)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      required
+                      value={priceEditUnitCost}
+                      onChange={(e) => setPriceEditUnitCost(e.target.value)}
+                      placeholder="Masukkan harga invoice final"
+                      className={`w-full px-3 py-2 border rounded-lg font-mono font-semibold ${
+                        isOverSystem
+                          ? 'border-amber-400 bg-amber-50/40 text-slate-900'
+                          : 'border-slate-200 bg-white text-slate-900'
+                      }`}
+                    />
+                  </div>
+                </div>
+
+                {isOverSystem && (
+                  <div className="bg-amber-50 border border-amber-300 text-amber-900 rounded-xl px-3.5 py-2.5 flex items-start gap-2.5">
+                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <div className="text-[11px] leading-relaxed">
+                      Harga final ({formatIDR(parsedFinalPrice)}) lebih tinggi{' '}
+                      <span className="font-bold">+{formatIDR(diffFromSystem)}</span> dari Harga
+                      Sistem ({formatIDR(targetSystemPrice)}). Perubahan tetap dapat disimpan untuk
+                      menyesuaikan HPP aktual.
+                    </div>
+                  </div>
+                )}
+
+                <div className="bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-600">Selisih vs Harga Sistem</span>
+                    <span
+                      className={`font-mono font-bold ${
+                        targetSystemPrice <= 0
+                          ? 'text-slate-500'
+                          : diffFromSystem > 0
+                          ? 'text-rose-600'
+                          : diffFromSystem < 0
+                          ? 'text-emerald-700'
+                          : 'text-slate-700'
+                      }`}
+                    >
+                      {targetSystemPrice <= 0
+                        ? '-'
+                        : diffFromSystem === 0
+                        ? 'Sesuai Harga Sistem'
+                        : diffFromSystem > 0
+                        ? `+${formatIDR(diffFromSystem)} / unit`
+                        : `-${formatIDR(Math.abs(diffFromSystem))} / unit`}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-slate-700">Total Pembelian Final</span>
+                    <span className="font-mono font-bold text-slate-900 text-sm">
+                      {formatIDR(nextTotal)}
+                    </span>
+                  </div>
+                  {nextTotal !== prevTotal && (
+                    <div className="flex items-center justify-between text-[11px] text-slate-500">
+                      <span>Selisih Total vs Estimasi</span>
+                      <span className="font-mono font-semibold">
+                        {nextTotal > prevTotal
+                          ? `+${formatIDR(nextTotal - prevTotal)}`
+                          : `-${formatIDR(prevTotal - nextTotal)}`}
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Catatan Penyesuaian / No. Invoice Supplier
+                  </label>
+                  <input
+                    value={priceEditNotes}
+                    onChange={(e) => setPriceEditNotes(e.target.value)}
+                    placeholder="Contoh: Harga final invoice INV-0921 (barang sempat kosong)"
+                    className="w-full px-3 py-2 border border-slate-200 rounded-lg"
+                  />
+                </div>
+
+                <div className="flex justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setPriceEditTarget(null)}
+                    className="px-4 py-2 rounded-lg border border-slate-200 text-slate-700 font-semibold cursor-pointer"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={priceEditUnitCost.trim() === '' || savingPriceEdit}
+                    className="px-4 py-2 rounded-lg bg-blue-600 text-white font-semibold hover:bg-blue-700 cursor-pointer disabled:opacity-50"
+                  >
+                    {savingPriceEdit ? 'Menyimpan...' : 'Simpan Harga Final'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }
